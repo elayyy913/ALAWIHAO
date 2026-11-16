@@ -6,6 +6,11 @@ include 'db_connect.php';
 
 $loginAlert = $_SESSION['auth_alert'] ?? null;
 unset($_SESSION['auth_alert']);
+if ($loginAlert === null && ($_GET['account'] ?? '') === 'deactivated') {
+    $loginAlert = ['type' => 'error', 'title' => 'Account deactivated', 'message' => 'This worker account has been deactivated. Please contact the system administrator for assistance.'];
+} elseif ($loginAlert === null && ($_GET['account'] ?? '') === 'self_deactivated') {
+    $loginAlert = ['type' => 'success', 'title' => 'Account deactivated', 'message' => 'Your account is temporarily deactivated. Sign in with your password to reactivate it.'];
+}
 
 if (isset($_POST['login'])) {
     $loginAlert = null;
@@ -40,6 +45,55 @@ if (isset($_POST['login'])) {
 
         if ($loginAlert === null && !$password_matches) {
             $loginAlert = ['type' => 'error', 'title' => 'Incorrect password', 'message' => 'The password you entered is incorrect. Please try again.'];
+        } elseif ($loginAlert === null && strtolower((string) ($row['status'] ?? '')) === 'self-deactivated') {
+            $reactivationSucceeded = false;
+            if ($conn->begin_transaction()) {
+                $reactivateUser = $conn->prepare("UPDATE users SET status = 'Approved' WHERE id = ? AND status = 'Self-Deactivated'");
+                if ($reactivateUser) {
+                    $reactivateUser->bind_param('i', $row['id']);
+                    $reactivationSucceeded = $reactivateUser->execute() && $reactivateUser->affected_rows === 1;
+                    $reactivateError = $reactivateUser->error;
+                    $reactivateUser->close();
+                } else {
+                    $reactivateError = $conn->error;
+                }
+
+                if ($reactivationSucceeded && $role === 'Admin') {
+                    $reactivateWorker = $conn->prepare("UPDATE health_workers SET status = 'approved' WHERE email = ?");
+                    if ($reactivateWorker) {
+                        $reactivateWorker->bind_param('s', $db_email);
+                        $reactivationSucceeded = $reactivateWorker->execute();
+                        $reactivateError = $reactivateWorker->error;
+                        $reactivateWorker->close();
+                    } else {
+                        $reactivationSucceeded = false;
+                        $reactivateError = $conn->error;
+                    }
+                }
+
+                if ($reactivationSucceeded && $conn->commit()) {
+                    $row['status'] = 'Approved';
+                    $_SESSION['user_id'] = $row['id'];
+                    $_SESSION['role'] = $row['role'];
+                    $_SESSION['name'] = $row['first_name'];
+
+                    if ($role === 'Admin') {
+                        header("Location: admin/admin_dashboard.php");
+                    } else {
+                        header("Location: user_dashboard.php");
+                    }
+                    exit();
+                } else {
+                    $conn->rollback();
+                    error_log('Unable to reactivate self-deactivated account: ' . ($reactivateError ?? $conn->error));
+                    $loginAlert = ['type' => 'error', 'title' => 'Unable to reactivate account', 'message' => 'Your account could not be reactivated. Please try again or contact the system administrator.'];
+                }
+            } else {
+                error_log('Unable to begin self-reactivation transaction: ' . $conn->error);
+                $loginAlert = ['type' => 'error', 'title' => 'Unable to reactivate account', 'message' => 'Your account could not be reactivated. Please try again or contact the system administrator.'];
+            }
+        } elseif ($loginAlert === null && strtolower((string) ($row['status'] ?? '')) === 'deactivated') {
+            $loginAlert = ['type' => 'error', 'title' => 'Account deactivated', 'message' => 'This worker account has been deactivated. Please contact the system administrator for assistance.'];
         } elseif ($loginAlert === null && $row['role'] !== 'Super Admin' && strtolower($row['status']) !== 'approved') {
             $loginAlert = ['type' => 'warning', 'title' => 'Account awaiting approval', 'message' => 'Your account is still pending approval. Please try again later.'];
         } elseif ($loginAlert === null) {

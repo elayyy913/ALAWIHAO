@@ -59,35 +59,6 @@ if (isset($_POST['approve_child_id'])) {
     exit();
 }
 
-// Worker Account Approval (Super Admin lang dapat)
-if (isset($_GET['approve_worker_id'])) {
-    $id = mysqli_real_escape_string($conn, $_GET['approve_worker_id']);
-    $user_data = mysqli_query($conn, "SELECT * FROM users WHERE id = '$id' AND role = 'Admin'");
-    $worker = mysqli_fetch_assoc($user_data);
-
-    if ($worker) {
-        $email = mysqli_real_escape_string($conn, $worker['email']);
-        $worker_exists = mysqli_query($conn, "SELECT worker_id FROM health_workers WHERE email = '$email' LIMIT 1");
-
-        if ($worker_exists && mysqli_num_rows($worker_exists) > 0) {
-            $worker_saved = mysqli_query($conn, "UPDATE health_workers SET status = 'Approved' WHERE email = '$email'");
-        } else {
-            $fname = mysqli_real_escape_string($conn, $worker['first_name']);
-            $lname = mysqli_real_escape_string($conn, $worker['last_name']);
-            $pass = mysqli_real_escape_string($conn, $worker['password']);
-            $worker_saved = mysqli_query($conn, "INSERT INTO health_workers (first_name, last_name, email, password, status, created_at)
-                VALUES ('$fname', '$lname', '$email', '$pass', 'Approved', NOW())");
-        }
-
-        if ($worker_saved) {
-            mysqli_query($conn, "UPDATE users SET status = 'Approved' WHERE id = '$id'");
-            logAdminAction($conn, "Approved worker account for user ID: {$id}.");
-            header("Location: $redirect_page?msg=WorkerApprovedAndRecorded");
-            exit();
-        }
-    }
-}
-
 // Infant Registration Approval (Naayos na base sa aktwal mong children table columns)
 if (isset($_GET['approve_id'])) {
     $id = mysqli_real_escape_string($conn, $_GET['approve_id']);
@@ -299,21 +270,4 @@ if (isset($_GET['remove_preg_id'])) {
     exit();
 }
 
-if (isset($_GET['remove_worker_id'])) {
-    $id = (int) $_GET['remove_worker_id'];
-    $get_email = mysqli_query($conn, "SELECT email, first_name, last_name FROM users WHERE id = $id LIMIT 1");
-    $user = $get_email ? mysqli_fetch_assoc($get_email) : null;
-    if ($user) {
-        $email = mysqli_real_escape_string($conn, $user['email']);
-        mysqli_query($conn, "DELETE FROM health_workers WHERE email = '$email'");
-    }
-    $deleted = mysqli_query($conn, "DELETE FROM users WHERE id = $id");
-    if ($deleted && mysqli_affected_rows($conn) > 0) {
-        $workerName = trim(($user['first_name'] ?? '') . ' ' . ($user['last_name'] ?? ''));
-        $subject = $workerName !== '' ? " ({$workerName})" : '';
-        logAdminAction($conn, "Rejected worker account ID: {$id}{$subject}.");
-    }
-    header("Location: $redirect_page?msg=Removed"); 
-    exit();
-}
 ?>
