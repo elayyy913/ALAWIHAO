@@ -3,9 +3,8 @@
  * verification_pad.php
  * ---------------------------------------------------------------------
  * LAHAT NG "VERIFICATION PAD" NG SUPER ADMIN DASHBOARD:
- *   1. Pending Staff Worker Accounts table
- *   2. Newborn Registration Approval table + "Infant Registration Review" modal
- *   3. Maternal Registration Approval table + "Maternal Clinical Verification" modal
+ *   1. Newborn Registration Approval table + "Infant Registration Review" modal
+ *   2. Maternal Registration Approval table + "Maternal Clinical Verification" modal
  *
  * PAANO GAMITIN:
  *   I-include lang ito sa loob ng super_admin_dashboard.php, HINDI direktang
@@ -14,23 +13,19 @@
  * REQUIRED VARIABLES (kailangan nang defined BAGO i-include ang file na ito -
  * ginagawa na ito sa itaas ng super_admin_dashboard.php):
  *   - $conn               : mysqli connection
- *   - $pending_workers     : mysqli_result mula sa
- *                            "SELECT * FROM users WHERE role='Admin' AND status='Pending'"
  *   - $pending_list        : mysqli_result mula sa
  *                            "SELECT * FROM children WHERE status='Pending'"
  *   - $pending_preg_list    : mysqli_result mula sa maternal_registration (Pending)
  *
- * MAHALAGA: HUWAG baguhin ang pagkakasunod-sunod ng 3 table-container sa ibaba
- * (Worker -> Newborn -> Maternal). Umaasa dito ang live-polling script sa
+ * MAHALAGA: HUWAG baguhin ang pagkakasunod-sunod ng 2 table-container sa ibaba
+ * (Newborn -> Maternal). Umaasa dito ang live-polling script sa
  * ibaba ng super_admin_dashboard.php (document.querySelectorAll('.table-container
- * table tbody') -> tables[0]/[1]/[2]) para malaman kung aling <tbody> ang
+ * table tbody') -> tables[0]/[1]) para malaman kung aling <tbody> ang
  * papalitan tuwing may bagong data mula sa fetch_dashboard_data.php.
  * ---------------------------------------------------------------------
  */
 ?>
         <div class="left-column" id="pendingApprovals">
-            <?php include '../worker_verification.php'; ?>
-
             <!-- NEWBORN REGISTRATION TABLE -->
             <div class="table-container">
                 <h3>Newborn Registration Approval</h3>
