@@ -10,6 +10,14 @@ if (!isset($_SESSION['admin_id']) && !isset($_SESSION['user_id'])) {
 
 $admin_id = (int)($_SESSION['admin_id'] ?? $_SESSION['user_id']);
 $message = "";
+$deactivationNotice = [
+    'invalid_request' => ['error', 'Invalid deactivation request. Please try again.'],
+    'incorrect_password' => ['error', 'Incorrect password. Your account was not deactivated.'],
+    'account_not_active' => ['error', 'Your account is not active.'],
+    'schema_required' => ['error', 'Account deactivation is not configured yet. Please contact the system administrator.'],
+    'deactivation_failed' => ['error', 'Could not deactivate your account. Please try again.'],
+][$_GET['deactivation'] ?? ''] ?? null;
+$account_deactivation_csrf = $_SESSION['account_deactivation_csrf'] ??= bin2hex(random_bytes(32));
 $recovery_csrf_token = $_SESSION['recovery_csrf_token'] ??= bin2hex(random_bytes(32));
 $recovery_email_configured = (bool)getenv('ALAWIHAO_SMTP_USERNAME') && (bool)getenv('ALAWIHAO_SMTP_PASSWORD');
 $profile_picture_csrf_token = $_SESSION['profile_picture_csrf_token'] ??= bin2hex(random_bytes(32));
@@ -667,6 +675,9 @@ label {
     <div class="settings-container">
 
         <?php echo $message; ?>
+        <?php if ($deactivationNotice): ?>
+            <div class="alert <?php echo $deactivationNotice[0]; ?>"><?php echo htmlspecialchars($deactivationNotice[1], ENT_QUOTES, 'UTF-8'); ?></div>
+        <?php endif; ?>
         <?php if ($recovery_message !== ''): ?>
             <div class="alert <?php echo $recovery_message_type; ?>">
                 <?php echo htmlspecialchars($recovery_message, ENT_QUOTES, 'UTF-8'); ?>
@@ -889,8 +900,24 @@ label {
             </div>
 
             <p class="danger-text">
-                Once you delete this admin account, system administration access from this profile will be permanently revoked.
+                Temporarily deactivate your worker account to stop access. Sign in again with your password whenever you want to reactivate it. Deleting your account permanently removes it.
             </p>
+
+            <?php if (($admin['role'] ?? '') === 'Admin'): ?>
+            <form action="../deactivate_account.php" method="POST"
+                data-confirm-title="Deactivate your account?"
+                data-confirm="Your worker account will be temporarily disabled. Sign in again with your password whenever you want to reactivate it."
+                data-confirm-label="Deactivate account">
+                <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($account_deactivation_csrf, ENT_QUOTES, 'UTF-8'); ?>">
+                <div class="form-group">
+                    <label for="deactivate_password" style="color:#E53E3E;">Enter Password to Confirm Deactivation</label>
+                    <input type="password" id="deactivate_password" name="confirm_password" class="settings-input" placeholder="Type your password here" autocomplete="current-password" required style="border-color:#FEB2B2;">
+                </div>
+                <button type="submit" class="btn btn-primary-action">Deactivate Worker Account</button>
+            </form>
+
+            <hr style="border:0; border-top:1px solid #FED7D7; margin:24px 0;">
+            <?php endif; ?>
 
             <form method="POST"
                 data-confirm-title="Delete admin account?"

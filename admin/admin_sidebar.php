@@ -7,6 +7,24 @@ $current_page = basename($_SERVER['PHP_SELF']);
 $current_role = $_SESSION['role'] ?? 'Admin';
 $is_super_admin = (strtolower(trim($current_role)) === 'super admin' || strtolower(trim($current_role)) === 'superadmin');
 
+if ($is_super_admin && !isset($expired_vaccine_batch_count) && isset($conn) && $conn instanceof mysqli) {
+    $batchTableResult = $conn->query("SHOW TABLES LIKE 'vaccine_stock_batches'");
+    if (!$batchTableResult) {
+        error_log('Could not check vaccine batch table for sidebar alert: ' . $conn->error);
+    } elseif ($batchTableResult->num_rows > 0) {
+        $expiredCountResult = $conn->query("SELECT COUNT(*) AS expired_batch_count
+            FROM vaccine_stock_batches
+            WHERE expiration_date < CURDATE() AND quantity_received > 0");
+        if (!$expiredCountResult) {
+            error_log('Could not load expired vaccine count for sidebar alert: ' . $conn->error);
+        } else {
+            $expired_vaccine_batch_count = (int) ($expiredCountResult->fetch_assoc()['expired_batch_count'] ?? 0);
+            $expiredCountResult->free();
+        }
+    }
+    $batchTableResult->free();
+}
+
 $script_directory = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'])), '/');
 if (basename($script_directory) === 'admin') {
     $script_directory = rtrim(dirname($script_directory), '/');
