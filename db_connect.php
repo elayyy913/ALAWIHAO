@@ -15,6 +15,39 @@ if (!$conn) {
     die("Connection failed: " . mysqli_connect_error());
 }
 
+if (session_status() === PHP_SESSION_ACTIVE
+    && ($_SESSION['role'] ?? '') === 'Admin'
+    && isset($_SESSION['user_id'])) {
+    $sessionUserId = (int) $_SESSION['user_id'];
+    $sessionStatusStmt = $conn->prepare("SELECT status FROM users WHERE id = ? AND role = 'Admin' LIMIT 1");
+    $sessionAccountIsActive = false;
+    if (!$sessionStatusStmt) {
+        error_log('Could not prepare active worker session check: ' . $conn->error);
+    } else {
+        $sessionStatusStmt->bind_param('i', $sessionUserId);
+        if ($sessionStatusStmt->execute()) {
+            $sessionStatusRow = $sessionStatusStmt->get_result()->fetch_assoc();
+            $sessionAccountIsActive = strtolower((string) ($sessionStatusRow['status'] ?? '')) === 'approved';
+        } else {
+            error_log('Could not verify active worker session: ' . $sessionStatusStmt->error);
+        }
+        $sessionStatusStmt->close();
+    }
+
+    if (!$sessionAccountIsActive) {
+        unset($_SESSION['user_id'], $_SESSION['role'], $_SESSION['name']);
+        $scriptDirectory = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '')), '/');
+        if (basename($scriptDirectory) === 'admin') {
+            $scriptDirectory = rtrim(dirname($scriptDirectory), '/');
+        }
+        $loginPath = ($scriptDirectory === '' || $scriptDirectory === '.') ? '/login.php' : $scriptDirectory . '/login.php';
+        if (!headers_sent()) {
+            header('Location: ' . $loginPath . '?account=deactivated');
+            exit();
+        }
+    }
+}
+
 // Global Activity Logger Function
 if (!function_exists('ensureActivityLogTable')) {
     function ensureActivityLogTable($conn) {
