@@ -3,46 +3,117 @@ session_start();
 include 'db_connect.php';
 
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    // Kunin ang data mula sa form
-    $generated_id = mysqli_real_escape_string($conn, $_POST['generated_id']);
-    $first_name   = mysqli_real_escape_string($conn, $_POST['first_name']);
-    $last_name    = mysqli_real_escape_string($conn, $_POST['last_name']);
-    $email        = mysqli_real_escape_string($conn, $_POST['email']);
-    $password     = mysqli_real_escape_string($conn, $_POST['password']);
-    $address      = mysqli_real_escape_string($conn, $_POST['address']);
-    $contact      = mysqli_real_escape_string($conn, $_POST['contact_number']);
-    
-    // Status is 'approved'
-    // NOTE: health_workers.status ay hiwalay sa users.status (baba). Nilagyan pa rin
-    // itong 'approved' dahil hindi ko alam kung may ibang page na umaasa dito. Kung
-    // pareho dapat ang pag-uugali (Pending muna hangga't hindi na-vverify), sabihin mo
-    // lang para maisama ko rin ito.
-    $status = 'approved';
+    $generated_id = trim($_POST['generated_id'] ?? '');
+    $first_name = trim($_POST['first_name'] ?? '');
+    $last_name = trim($_POST['last_name'] ?? '');
+    $email = trim($_POST['email'] ?? '');
+    $password = $_POST['password'] ?? '';
+    $address = trim($_POST['address'] ?? '');
+    $contact = trim($_POST['contact_number'] ?? '');
 
-    // 1. I-INSERT SA HEALTH_WORKERS TABLE (Nilagyan ng last_activity = NULL)
-    $sql_worker = "INSERT INTO health_workers (generated_id, first_name, last_name, email, password, address, contact_number, status, created_at, last_activity) 
-                   VALUES ('$generated_id', '$first_name', '$last_name', '$email', '$password', '$address', '$contact', '$status', NOW(), NULL)";
+    $emailCheck = $conn->prepare(
+        "SELECT email FROM users WHERE email = ?
+         UNION
+         SELECT email FROM health_workers WHERE email = ?
+         LIMIT 1"
+    );
+    if (!$emailCheck) {
+        error_log('Unable to prepare worker email check: ' . $conn->error);
+        http_response_code(500);
+        echo "ERROR: Unable to verify the worker email. Please try again.";
+        exit();
+    }
 
-    if (mysqli_query($conn, $sql_worker)) {
-        
-        // 2. I-INSERT DIN SA USERS TABLE (Nilagyan din ng last_activity = NULL)
-        // NOTE: 'Pending' (hindi 'Approved') dapat dito - ito yung ginagamit ng
-        // super_admin_dashboard.php sa query nito (WHERE role='Admin' AND status='Pending')
-        // para lumabas ang bagong worker sa "Pending Staff Worker Accounts" pad.
-        // Kapag 'Approved' agad, ma-sskip yung buong verification step at diretso na
-        // itong lalabas sa Personnel Directory (admin_health_workers.php) bilang approved.
-        $sql_user = "INSERT INTO users (generated_id, first_name, last_name, email, password, role, status, created_at, last_activity) 
-                 VALUES ('$generated_id', '$first_name', '$last_name', '$email', '$password', 'Admin', 'Pending', NOW(), NULL)";
-        
-        if (mysqli_query($conn, $sql_user)) {
-            // Success sa dalawang table!
-            echo "SUCCESS:$generated_id";
-        } else {
-            echo "ERROR: Failed to add to Users table - " . mysqli_error($conn);
+    $emailCheck->bind_param('ss', $email, $email);
+    if (!$emailCheck->execute()) {
+        error_log('Unable to verify worker email: ' . $emailCheck->error);
+        $emailCheck->close();
+        http_response_code(500);
+        echo "ERROR: Unable to verify the worker email. Please try again.";
+        exit();
+    }
+    $emailExists = $emailCheck->get_result()->num_rows > 0;
+    $emailCheck->close();
+
+    if ($emailExists) {
+        http_response_code(409);
+        echo "ERROR: This email is already registered. Please use a different email.";
+        exit();
+    }
+
+    try {
+        $conn->begin_transaction();
+
+        $workerInsert = $conn->prepare(
+            "INSERT INTO health_workers
+                (generated_id, first_name, last_name, email, password, address, contact_number, status, created_at, last_activity)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'approved', NOW(), NULL)"
+        );
+        if (!$workerInsert) {
+            throw new mysqli_sql_exception('Unable to prepare health worker registration: ' . $conn->error);
+        }
+        $workerInsert->bind_param(
+            'sssssss',
+            $generated_id,
+            $first_name,
+            $last_name,
+            $email,
+            $password,
+            $address,
+            $contact
+        );
+        $workerInsert->execute();
+        $workerInsert->close();
+
+        $userInsert = $conn->prepare(
+            "INSERT INTO users
+                (generated_id, first_name, last_name, email, password, role, status, created_at, last_activity)
+             VALUES (?, ?, ?, ?, ?, 'Admin', 'Approved', NOW(), NULL)"
+        );
+        if (!$userInsert) {
+            throw new mysqli_sql_exception('Unable to prepare user registration: ' . $conn->error);
+        }
+        $userInsert->bind_param(
+            'sssss',
+            $generated_id,
+            $first_name,
+            $last_name,
+            $email,
+            $password
+        );
+        $userInsert->execute();
+        $userInsert->close();
+
+        $conn->commit();
+        echo "SUCCESS:$generated_id";
+    } catch (mysqli_sql_exception $exception) {
+        $conn->rollback();
+        if ($exception->getCode() === 1062) {
+            $duplicateEmail = $conn->prepare(
+                "SELECT email FROM users WHERE email = ?
+                 UNION
+                 SELECT email FROM health_workers WHERE email = ?
+                 LIMIT 1"
+            );
+            if ($duplicateEmail) {
+                $duplicateEmail->bind_param('ss', $email, $email);
+                $duplicateEmail->execute();
+                $emailIsTaken = $duplicateEmail->get_result()->num_rows > 0;
+                $duplicateEmail->close();
+                if ($emailIsTaken) {
+                    http_response_code(409);
+                    echo "ERROR: This email is already registered. Please use a different email.";
+                    exit();
+                }
+            }
+            http_response_code(409);
+            echo "ERROR: This worker ID is already in use. Refresh the page and try again.";
+            exit();
         }
 
-    } else {
-        echo "ERROR: Failed to add to Health Workers table - " . mysqli_error($conn);
+        error_log('Worker registration failed: ' . $exception->getMessage());
+        http_response_code(500);
+        echo "ERROR: Worker registration failed. Please try again.";
     }
 } else {
     header("Location: register_worker.php");
