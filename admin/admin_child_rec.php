@@ -98,41 +98,102 @@ while($result && ($row = mysqli_fetch_assoc($result))) {
 
     $legacy_vaccine = trim((string) ($row['vaccine_taken'] ?? ''));
     if ($legacy_vaccine !== '' && strtolower($legacy_vaccine) !== 'none') {
-        $legacy_vaccine_name = $normalize_vaccine_name($legacy_vaccine);
-        $has_history_for_legacy_vaccine = false;
-        foreach ($history_arr as $history_record) {
-            if ($normalize_vaccine_name($history_record['vaccine_taken'] ?? '') === $legacy_vaccine_name) {
-                $has_history_for_legacy_vaccine = true;
-                break;
+        $vaccineNames = [
+            'bcg' => 'BCG Vaccine',
+            'hepa b' => 'Hepatitis B Vaccine',
+            'hepatitis b' => 'Hepatitis B Vaccine',
+            'pentavalent' => 'Pentavalent Vaccine (DPT-Hep B-HIB)',
+            'opv' => 'Oral Polio Vaccine (OPV)',
+            'ipv' => 'Inactivated Polio Vaccine (IPV)',
+            'pcv' => 'Pneumococcal Conjugate Vaccine (PCV)',
+            'mmr' => 'Measles, Mumps, Rubella Vaccine (MMR)',
+        ];
+        preg_match_all('/\b(BCG|Hepa(?:titis)?\s*B|Pentavalent|OPV|IPV|PCV|MMR)\b/i', $legacy_vaccine, $vaccineMatches, PREG_OFFSET_CAPTURE);
+        $legacyRecords = [];
+        foreach ($vaccineMatches[1] as $index => $vaccineMatch) {
+            $vaccineKey = strtolower(preg_replace('/\s+/', ' ', trim($vaccineMatch[0])));
+            $canonicalVaccine = $vaccineNames[$vaccineKey] ?? null;
+            if ($canonicalVaccine === null) {
+                continue;
             }
-        }
 
-        if (!$has_history_for_legacy_vaccine) {
-            $legacy_vaccine_date = null;
-            if (preg_match('/\b(20\d{2}-\d{2}-\d{2})\b/', $legacy_vaccine, $date_match)) {
-                $legacy_vaccine_date = $date_match[1];
+            $segmentStart = $vaccineMatch[1];
+            $nextSegmentStart = $vaccineMatches[1][$index + 1][1] ?? strlen($legacy_vaccine);
+            $vaccineSegment = substr($legacy_vaccine, $segmentStart, $nextSegmentStart - $segmentStart);
+            $legacyVaccineDate = null;
+            if (preg_match('/\b(20\d{2}-\d{2}-\d{2})\b/', $vaccineSegment, $dateMatch)) {
+                $legacyVaccineDate = $dateMatch[1];
             }
-            if ($legacy_vaccine_date !== null
-                && (empty($row['last_visit']) || $legacy_vaccine_date > $row['last_visit'])) {
-                $row['last_visit'] = $legacy_vaccine_date;
+            if ($legacyVaccineDate !== null
+                && (empty($row['last_visit']) || $legacyVaccineDate > $row['last_visit'])) {
+                $row['last_visit'] = $legacyVaccineDate;
             }
-            array_unshift($history_arr, [
-                'vaccine_taken' => $legacy_vaccine,
-                'vaccine_date' => $legacy_vaccine_date,
+            $legacyDose = null;
+            if (preg_match('/\b(?:dose\s*(\d+)|(\d+)(?:st|nd|rd|th)?\s*dose)\b/i', $vaccineSegment, $doseMatch)) {
+                $legacyDose = ($doseMatch[1] ?? '') !== '' ? $doseMatch[1] : ($doseMatch[2] ?? null);
+            }
+
+            $normalizedVaccineName = $normalize_vaccine_name($canonicalVaccine . ($legacyDose !== null ? ' Dose ' . $legacyDose : ''));
+            $duplicateExists = false;
+            foreach ($history_arr as $historyRecord) {
+                $historyDate = $historyRecord['vaccine_date'] ?? '';
+                if ($historyDate === '' && !empty($historyRecord['created_at'])) {
+                    $historyDate = substr((string) $historyRecord['created_at'], 0, 10);
+                }
+                $sameVaccine = $normalize_vaccine_name($historyRecord['vaccine_taken'] ?? '') === $normalizedVaccineName;
+                $sameDate = $legacyVaccineDate !== null
+                    ? $historyDate === $legacyVaccineDate
+                    : $historyDate === '';
+                if ($sameVaccine && $sameDate) {
+                    $duplicateExists = true;
+                    break;
+                }
+            }
+            if ($duplicateExists) {
+                continue;
+            }
+
+            $legacyRecords[] = [
+                'vaccine_taken' => $canonicalVaccine . ($legacyDose !== null ? ' - Dose ' . $legacyDose : ''),
+                'vaccine_date' => $legacyVaccineDate,
                 'next_checkup' => null,
                 'remarks' => 'Legacy vaccination record',
                 'administered_by' => $row['administered_by'] ?? '',
                 'weight_kg' => $row['weight_kg'] ?? null,
                 'height' => $row['height'] ?? null,
                 'record_source' => 'legacy'
-            ]);
+            ];
+        }
+
+        if (!$vaccineMatches[1]) {
+            $legacyVaccineDate = null;
+            if (preg_match('/\b(20\d{2}-\d{2}-\d{2})\b/', $legacy_vaccine, $dateMatch)) {
+                $legacyVaccineDate = $dateMatch[1];
+            }
+            if ($legacyVaccineDate !== null
+                && (empty($row['last_visit']) || $legacyVaccineDate > $row['last_visit'])) {
+                $row['last_visit'] = $legacyVaccineDate;
+            }
+            $legacyRecords[] = [
+                'vaccine_taken' => $legacy_vaccine,
+                'vaccine_date' => $legacyVaccineDate,
+                'next_checkup' => null,
+                'remarks' => 'Legacy vaccination record',
+                'administered_by' => $row['administered_by'] ?? '',
+                'weight_kg' => $row['weight_kg'] ?? null,
+                'height' => $row['height'] ?? null,
+                'record_source' => 'legacy'
+            ];
+        }
+        if ($legacyRecords) {
+            array_unshift($history_arr, ...$legacyRecords);
             usort($history_arr, function ($left, $right) {
                 $left_date = ($left['record_source'] ?? '') === 'legacy'
                     ? ($left['vaccine_date'] ?? '')
-                    : ($left['created_at'] ?? '');
+                    : (($left['vaccine_date'] ?? '') ?: ($left['created_at'] ?? ''));
                 $right_date = ($right['record_source'] ?? '') === 'legacy'
                     ? ($right['vaccine_date'] ?? '')
-                    : ($right['created_at'] ?? '');
+                    : (($right['vaccine_date'] ?? '') ?: ($right['created_at'] ?? ''));
                 return strcmp((string) $right_date, (string) $left_date);
             });
         }
@@ -586,43 +647,54 @@ foreach ($all_records as $child) {
         ];
 
         let allSources = [...(data.history || [])];
+        const getVaccineFamily = function(value) {
+            const name = String(value || '').toLowerCase();
+            if (/\bmmr\b|measles/.test(name)) return 'mmr';
+            if (/\bipv\b|inactivated polio/.test(name)) return 'ipv';
+            if (/\bopv\b|oral polio/.test(name)) return 'opv';
+            if (/\bpcv\b|pneumococcal/.test(name)) return 'pcv';
+            if (/pentavalent|\bpenta\b/.test(name)) return 'pentavalent';
+            if (/\bbcg\b/.test(name)) return 'bcg';
+            if (/hepatitis\s*b|\bhepa\s*b/.test(name)) return 'hepatitis-b';
+            return '';
+        };
+        const getRecordedDose = function(record) {
+            const value = `${record.vaccine_taken || ''} ${record.remarks || ''}`;
+            const doseMatch = value.match(/\bdose\s*(\d+)\b/i)
+                || value.match(/\b(\d+)(?:st|nd|rd|th)?\s*dose\b/i);
+            return doseMatch ? doseMatch[1] : '';
+        };
 
         let immHtml = '';
         standardVaccines.forEach(vac => {
-            let matchedRecord = null;
-
-            if (allSources.length > 0) {
-                matchedRecord = allSources.find(h => {
-                    let vTaken = h.vaccine_taken ? h.vaccine_taken.toLowerCase() : '';
-                    let remarks = h.remarks ? h.remarks.toLowerCase() : '';
-                    
-                    let matchesKeyword = vac.keywords.some(kw => vTaken.includes(kw));
-                    let doseMatch = vTaken.match(/\bdose\s*(\d+)\b/i)
-                        || vTaken.match(/\b(\d+)(?:st|nd|rd|th)?\s*dose\b/i)
-                        || remarks.match(/\bdose\s*(\d+)\b/i)
-                        || remarks.match(/\b(\d+)(?:st|nd|rd|th)?\s*dose\b/i);
-                    let vaccineDoseOptions = standardVaccines.filter(candidate =>
-                        candidate.keywords.some(kw => vTaken.includes(kw))
-                    );
-                    let matchesDose = doseMatch
-                        ? doseMatch[1] === vac.doseNum
-                        : vaccineDoseOptions.length === 1 && vaccineDoseOptions[0] === vac;
-                    
-                    return matchesKeyword && matchesDose;
-                });
+            const vaccineFamily = getVaccineFamily(vac.name);
+            const familyRecords = allSources.filter(record =>
+                getVaccineFamily(record.vaccine_taken) === vaccineFamily
+            );
+            let matchedRecord = familyRecords.find(record =>
+                getRecordedDose(record) === vac.doseNum
+            );
+            let doseUnspecified = false;
+            if (!matchedRecord && vac.doseNum === '1') {
+                matchedRecord = familyRecords.find(record => !getRecordedDose(record));
+                doseUnspecified = Boolean(matchedRecord);
             }
 
             let dateTaken = '--';
             let administeredBy = '--';
             let recordBtnHtml = '<span style="color:#a0aec0; font-style:italic; font-size:0.75rem;">No record</span>';
+            let doseLabel = `Dose ${vac.doseNum}`;
 
             if (matchedRecord) {
-                let rawDate = matchedRecord.vaccine_date
+                const rawDate = matchedRecord.vaccine_date
                     || (matchedRecord.record_source === 'legacy' ? '' : matchedRecord.created_at);
                 if (rawDate) {
                     dateTaken = rawDate.split(' ')[0];
                 }
                 administeredBy = matchedRecord.administered_by || data.administered_by || 'Health Worker';
+                if (doseUnspecified) {
+                    doseLabel = 'Recorded (dose unspecified)';
+                }
                 
                 let encodedRecord = encodeURIComponent(JSON.stringify(matchedRecord));
                 recordBtnHtml = `<button type="button" class="btn-health-record" onclick='openHealthRecordModal("${encodedRecord}")'>Health Record</button>`;
@@ -630,7 +702,7 @@ foreach ($all_records as $child) {
 
             immHtml += `<tr>
                 <td>${vac.name} <br><small style="color:#718096; font-size:0.65rem;">Rec: ${vac.schedule}</small></td>
-                <td><span style="background:#edf2f7; padding:2px 6px; border-radius:4px; font-weight:600; font-size:0.75rem;">Dose ${vac.doseNum}</span></td>
+                <td><span style="background:#edf2f7; padding:2px 6px; border-radius:4px; font-weight:600; font-size:0.75rem;">${doseLabel}</span></td>
                 <td>${dateTaken !== '--' ? dateTaken : '<span style="color:#cbd5e0;">-- / -- / ----</span>'}</td>
                 <td style="font-size: 0.75rem; font-weight: 500; color: #4a5568;">${administeredBy}</td>
                 <td style="text-align: center;">${recordBtnHtml}</td>

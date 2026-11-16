@@ -279,6 +279,21 @@ if (!$recordNotice && isset($_GET['success'])) {
             box-shadow: 0 2px 4px rgba(0,0,0,0.02);
             border: 1px solid #edf2f7;
         }
+        .vaccination-report-modal { position: fixed; inset: 0; z-index: 12000; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(15, 23, 42, .62); }
+        .vaccination-report-modal[hidden] { display: none; }
+        .vaccination-report-dialog { display: flex; flex-direction: column; width: min(1100px, 100%); height: min(850px, 92vh); overflow: hidden; border-radius: 12px; background: #fff; box-shadow: 0 24px 70px rgba(0,0,0,.28); }
+        .vaccination-report-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #e2e8f0; }
+        .vaccination-report-toolbar h2 { margin: 0; color: var(--dark-sage); font-size: 1rem; }
+        .vaccination-report-actions { display: flex; align-items: center; gap: 8px; }
+        .vaccination-report-actions a, .vaccination-report-actions button { padding: 8px 12px; border: 0; border-radius: 6px; background: var(--dark-sage); color: #fff; font: inherit; font-size: .8rem; font-weight: 700; text-decoration: none; cursor: pointer; white-space: nowrap; }
+        .vaccination-report-actions .vaccination-report-close { background: #e2e8f0; color: #334155; font-size: 1.2rem; }
+        .vaccination-report-dialog iframe { flex: 1; width: 100%; border: 0; background: #fff; }
+        @media (max-width: 600px) {
+            .vaccination-report-modal { padding: 8px; }
+            .vaccination-report-dialog { height: 94vh; }
+            .vaccination-report-toolbar { align-items: flex-start; flex-direction: column; }
+            .vaccination-report-actions { width: 100%; flex-wrap: wrap; }
+        }
 
         .table-container { 
             min-width: 0;
@@ -446,6 +461,10 @@ if (!$recordNotice && isset($_GET['success'])) {
     <div id="main-wrapper" class="main-content">
         <div class="page-header">
             <h2 style="color: var(--dark-sage); margin: 0;">Maternal Health History & ANC Records</h2>
+            <button type="button" onclick="openVaccinationReport('maternal')"
+               style="display:inline-flex; align-items:center; gap:7px; padding:9px 13px; border:1px solid #dce5d5; border-radius:8px; background:#fff; color:#43533a; font-size:.8rem; font-weight:700; cursor:pointer; white-space:nowrap;">
+                View Maternal Vaccine Report
+            </button>
         </div>
 
         <?php if ($recordNotice): ?>
@@ -910,8 +929,57 @@ if (!$recordNotice && isset($_GET['success'])) {
         </div>
     </div>
 
+    <div id="vaccinationReportModal" class="vaccination-report-modal" role="dialog" aria-modal="true" aria-labelledby="vaccinationReportModalTitle" hidden>
+        <div class="vaccination-report-dialog">
+            <div class="vaccination-report-toolbar">
+                <h2 id="vaccinationReportModalTitle">Maternal Vaccine Report</h2>
+                <div class="vaccination-report-actions">
+                    <a id="vaccinationReportWordLink" href="#" target="_blank" rel="noopener">Download / Open in Word</a>
+                    <button type="button" onclick="printVaccinationReport()">Print</button>
+                    <button type="button" class="vaccination-report-close" onclick="closeVaccinationReport()" aria-label="Close report">&times;</button>
+                </div>
+            </div>
+            <iframe id="vaccinationReportFrame" title="Maternal vaccination report preview"></iframe>
+        </div>
+    </div>
+
     <script>
     let maternalReportFileName = 'Maternal_Health_Record';
+
+    function openVaccinationReport(category) {
+        const modal = document.getElementById('vaccinationReportModal');
+        const frame = document.getElementById('vaccinationReportFrame');
+        const title = document.getElementById('vaccinationReportModalTitle');
+        const wordLink = document.getElementById('vaccinationReportWordLink');
+        const reportTitle = category === 'maternal' ? 'Maternal Vaccine Report' : 'Child Vaccine Report';
+        title.textContent = reportTitle;
+        frame.title = reportTitle + ' preview';
+        frame.src = 'admin_vaccination_report.php?category=' + encodeURIComponent(category) + '&embedded=1';
+        wordLink.href = 'admin_vaccination_report.php?category=' + encodeURIComponent(category) + '&format=word';
+        modal.hidden = false;
+        document.body.style.overflow = 'hidden';
+    }
+
+    function closeVaccinationReport() {
+        const modal = document.getElementById('vaccinationReportModal');
+        modal.hidden = true;
+        document.getElementById('vaccinationReportFrame').src = 'about:blank';
+        document.body.style.overflow = '';
+    }
+
+    function printVaccinationReport() {
+        document.getElementById('vaccinationReportFrame').contentWindow.print();
+    }
+
+    document.getElementById('vaccinationReportModal').addEventListener('click', function(event) {
+        if (event.target === this) closeVaccinationReport();
+    });
+
+    document.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape' && !document.getElementById('vaccinationReportModal').hidden) {
+            closeVaccinationReport();
+        }
+    });
 
     function escapeMaternalReportValue(value) {
         return String(value ?? '').replace(/[&<>"']/g, character => ({
