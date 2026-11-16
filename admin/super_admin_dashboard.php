@@ -25,7 +25,6 @@ $dashboardMessages = [
     'RescheduleDateRequired' => 'Please select a valid date before rescheduling.',
     'RescheduleFailed' => 'The schedule could not be updated. Please try again.',
     'MarkDoneSuccess' => 'Appointment marked as completed. Notifications were sent to the user.',
-    'WorkerApprovedAndRecorded' => 'Worker account approved successfully.',
     'ApprovedAndRecorded' => 'Child registration approved successfully.',
     'MaternalApproved' => 'Maternal registration approved successfully.',
     'ChildApprovalError' => 'The child measurements or immunization details could not be saved. Check the values and try again.',
@@ -220,17 +219,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && (isset($_POST['mark_done_maternal'])
     exit();
 }
 
-// --- WORKER APPROVAL / REJECTION ---
-// Inalis na ang lokal na handler dito. Ang approve_worker_id / remove_worker_id
-// ay dapat na pumunta sa process_verification.php (mas kumpleto ang logic doon:
-// hinahawakan din nito ang health_workers table, hindi lang ang users table).
-// Sa verification pad(s), gawin ang links/buttons na:
-//   process_verification.php?approve_worker_id=...&redirect=super_admin_dashboard.php
-//   process_verification.php?remove_worker_id=...&redirect=super_admin_dashboard.php
-
-// Para sa notification badge sa sidebar
-$pending_workers_count = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as t FROM users WHERE role='Admin' AND status='Pending'"))['t'] ?? 0;
-
 // --- FETCH COUNTS ---
 $total_newborns = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as t FROM children WHERE status='Approved'"))['t'] ?? 0;
 $total_pregnant = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as t FROM maternal_registration WHERE status='Approved'"))['t'] ?? 0;
@@ -238,8 +226,7 @@ $total_patients = $total_newborns + $total_pregnant;
 $total_workers = mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as t FROM users WHERE role='Admin' AND status='Approved'"))['t'] ?? 0;
 
 $total_pending = (mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as t FROM children WHERE status='Pending'"))['t'] ?? 0) + 
-                 (mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as t FROM maternal_registration WHERE status='Pending'"))['t'] ?? 0) +
-                 (mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as t FROM users WHERE role='Admin' AND status='Pending'"))['t'] ?? 0);
+                 (mysqli_fetch_assoc(mysqli_query($conn, "SELECT COUNT(*) as t FROM maternal_registration WHERE status='Pending'"))['t'] ?? 0);
 
 if (!ensureRescheduleRequestsTable($conn)) {
     die("Unable to load pending reschedule requests: " . mysqli_error($conn));
@@ -327,11 +314,6 @@ if (check_table_exists($conn, 'schedules')) {
 // ---------------------------------------------------------------------
 
 // --- FETCH LISTS ---
-$pending_workers = mysqli_query($conn, "SELECT u.*, COALESCE(u.created_at, hw.created_at) AS registration_date
-    FROM users u
-    LEFT JOIN health_workers hw ON hw.email = u.email
-    WHERE u.role='Admin' AND u.status='Pending'
-    ORDER BY registration_date DESC");
 $pending_list = mysqli_query($conn, "SELECT * FROM children WHERE status='Pending' ORDER BY created_at DESC");
 
 $pending_preg_list = mysqli_query($conn, "SELECT *, 
@@ -859,7 +841,7 @@ if (check_table_exists($conn, 'schedules')) {
             <div class="quick-action-menu">
                 <a href="admin_maternal_reg.php"><i class="fa-solid fa-person-pregnant" aria-hidden="true"></i> Maternal patient</a>
                 <a href="admin_child_reg.php"><i class="fa-solid fa-baby" aria-hidden="true"></i> Child patient</a>
-                <a href="../register_worker.php?redirect=admin/super_admin_dashboard.php%23pendingWorkersPad"><i class="fa-solid fa-user-nurse" aria-hidden="true"></i> Health worker</a>
+                <a href="../register_worker.php"><i class="fa-solid fa-user-nurse" aria-hidden="true"></i> Health worker</a>
             </div>
         </details>
         <a class="quick-action" href="vaccine_inventory.php"><i class="fa-solid fa-syringe" aria-hidden="true"></i> Vaccine inventory</a>
@@ -976,11 +958,7 @@ if (check_table_exists($conn, 'schedules')) {
     <div class="dashboard-grid">
         
         <!-- LEFT COLUMN -->
-        <!-- Ang Worker, Newborn, at Maternal pending/verification tables ay kasalukuyang
-             nasa loob pa ng maternal_verification_pad.php (TODO: ililipat pa ang Newborn
-             pad papunta sa sarili nitong file, hal. infant_verification_pad.php).
-             Umaasa ang $conn, $pending_workers, $pending_list, at $pending_preg_list
-             (na naka-define sa itaas ng file na ito) sa loob ng mga include na ito. -->
+        <!-- Ang newborn at maternal pending tables ay nasa maternal_verification_pad.php. -->
         <?php include 'maternal_verification_pad.php'; ?>
         <?php // include 'infant_verification_pad.php'; -- idadagdag pagkatapos ma-split ?>
 
@@ -1191,10 +1169,9 @@ if (check_table_exists($conn, 'schedules')) {
 
                 // 3. Update Tables and Schedule Lists ONLY if no date inputs are active
                 const tables = document.querySelectorAll('.table-container table tbody');
-                if(tables.length >= 3) {
-                    tables[0].innerHTML = data.pending_workers_html;
-                    tables[1].innerHTML = data.pending_newborns_html;
-                    tables[2].innerHTML = data.pending_maternal_html;
+                if(tables.length >= 2) {
+                    tables[0].innerHTML = data.pending_newborns_html;
+                    tables[1].innerHTML = data.pending_maternal_html;
                 }
 
                 const schedLists = document.querySelectorAll('.schedule-card-list');
