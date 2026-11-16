@@ -179,7 +179,7 @@ if ($result) {
         $isPortalUser = ($row['account_role'] ?? '') === 'User' && (int) ($row['user_id'] ?? 0) > 0;
         $groupKey = $isPortalUser ? 'user:' . (int) $row['user_id'] : 'registration:' . (int) $row['id'];
         $row['patient_code'] = $isPortalUser
-            ? 'MAT-' . str_pad((string) $row['user_id'], 6, '0', STR_PAD_LEFT)
+            ? (string) (int) $row['user_id']
             : 'MAT-' . str_pad((string) $row['id'], 6, '0', STR_PAD_LEFT);
         $rowSearchFields = [
             $row['full_name'] ?? '',
@@ -209,6 +209,7 @@ if ($result) {
             $patientGroups[$groupKey] = $row;
         }
         $patientGroups[$groupKey]['search_fields'] = array_merge($patientGroups[$groupKey]['search_fields'], $rowSearchFields);
+        $groupSearchFields = $patientGroups[$groupKey]['search_fields'];
         $existingPregnancies = $patientGroups[$groupKey]['pregnancies'];
         $existingPregnancies[] = $pregnancy;
         $currentIsActive = ($patientGroups[$groupKey]['pregnancy_status'] ?? '') === 'Active'
@@ -221,6 +222,7 @@ if ($result) {
         if ($replacePrimary) {
             $patientGroups[$groupKey] = $row;
         }
+        $patientGroups[$groupKey]['search_fields'] = $groupSearchFields;
         $patientGroups[$groupKey]['pregnancies'] = $existingPregnancies;
     }
 }
@@ -580,6 +582,7 @@ foreach ($patients as $patient) {
                 <div class="info-item"><label>Blood Type</label><span id="m_blood">--</span></div>
                 <div class="info-item"><label>LMP</label><span id="m_lmp">--</span></div>
             </div>
+            <div id="maternalDetailsStatus" role="status" aria-live="polite" hidden style="margin:0 0 16px; padding:12px 14px; border-radius:10px; background:#fff4e5; color:#7a4b00;"></div>
             <div class="pregnancy-picker">
                 <label for="m_pregnancy_select">Pregnancy records</label>
                 <select id="m_pregnancy_select" aria-label="Select a pregnancy record"></select>
@@ -698,6 +701,7 @@ foreach ($patients as $patient) {
 
  <script>
         let currentMotherId = null;
+        let currentDetailsRequest = 0;
 
         function switchTab(evt, tabId) {
             document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
@@ -746,11 +750,17 @@ foreach ($patients as $patient) {
 
         function loadPregnancyDetails(motherId, pregnancy) {
             currentMotherId = Number(motherId);
+            const requestId = ++currentDetailsRequest;
             document.getElementById('delete_id').value = currentMotherId;
             document.getElementById('m_lmp').innerText = pregnancy.lmp || "Not set";
-            document.getElementById('m_age').innerText = "--";
-            document.getElementById('m_contact').innerText = "N/A";
-            document.getElementById('m_blood').innerText = "N/A";
+            document.querySelectorAll('#maternalModal [id^="m_"]').forEach(function(element) {
+                if (!['m_name', 'm_patient_code', 'm_lmp'].includes(element.id)) {
+                    element.innerText = 'Loading...';
+                }
+            });
+            const detailsStatus = document.getElementById('maternalDetailsStatus');
+            detailsStatus.innerText = 'Loading pregnancy details...';
+            detailsStatus.hidden = false;
 
             // AJAX call to fetch all records
             fetch('admin_maternal_rec.php', {
@@ -760,9 +770,21 @@ foreach ($patients as $patient) {
                 },
                 body: new URLSearchParams({ fetch_patient_details: String(motherId) })
             })
-                .then(res => res.json())
+                .then(res => {
+                    if (!res.ok) {
+                        throw new Error(`Request failed with status ${res.status}`);
+                    }
+                    return res.json();
+                })
                 .then(resData => {
+                    if (requestId !== currentDetailsRequest) {
+                        return;
+                    }
+                    if (resData.error) {
+                        throw new Error(resData.error);
+                    }
                     const reg = resData.registration_info || {};
+                    document.getElementById('m_name').innerText = `${reg.client_fname || ''} ${reg.client_mi ? reg.client_mi + ' ' : ''}${reg.client_lname || ''}`.trim();
                     document.getElementById('m_age').innerText = reg.age ? reg.age + " yrs old" : "--";
                     document.getElementById('m_contact').innerText = reg.contact || "N/A";
                     document.getElementById('m_blood').innerText = reg.blood_type || "N/A";
@@ -879,8 +901,17 @@ foreach ($patients as $patient) {
                             `;
                         });
                     }
+                    detailsStatus.hidden = true;
                 })
-                .catch(err => console.error("Error fetching patient details:", err));
+                .catch(err => {
+                    if (requestId !== currentDetailsRequest) {
+                        return;
+                    }
+                    console.error("Error fetching patient details:", err);
+                    detailsStatus.innerText = 'Unable to load this pregnancy record. Please try selecting it again or contact the administrator.';
+                    detailsStatus.hidden = false;
+                    document.getElementById('visits_table_body').innerHTML = '<tr><td colspan="7" style="text-align:center; color:#888;">Unable to load check-up visits.</td></tr>';
+                });
 
         }
 
