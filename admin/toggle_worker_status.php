@@ -78,8 +78,10 @@ if (!$workerStmt->execute()) {
 $worker = $workerStmt->get_result()->fetch_assoc();
 $workerStmt->close();
 
-$expectedStatus = $newStatus === 'Deactivated' ? 'Approved' : 'Deactivated';
-if (!$worker || $worker['status'] !== $expectedStatus) {
+$workerStatusIsExpected = $newStatus === 'Deactivated'
+    ? ($worker && $worker['status'] === 'Approved')
+    : ($worker && in_array($worker['status'], ['Deactivated', 'Self-Deactivated'], true));
+if (!$workerStatusIsExpected) {
     $conn->rollback();
     header('Location: admin_health_workers.php?error=' . urlencode('The worker account status changed. Refresh the directory and try again.'));
     exit();
