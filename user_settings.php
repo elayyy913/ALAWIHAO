@@ -10,6 +10,14 @@ if (!isset($_SESSION['user_id'])) {
 
 $user_id = $_SESSION['user_id'];
 $message = "";
+$deactivationNotice = [
+    'invalid_request' => ['error', 'Invalid deactivation request. Please try again.'],
+    'incorrect_password' => ['error', 'Incorrect password. Your account was not deactivated.'],
+    'account_not_active' => ['error', 'Your account is not active.'],
+    'schema_required' => ['error', 'Account deactivation is not configured yet. Please contact the system administrator.'],
+    'deactivation_failed' => ['error', 'Could not deactivate your account. Please try again.'],
+][$_GET['deactivation'] ?? ''] ?? null;
+$account_deactivation_csrf = $_SESSION['account_deactivation_csrf'] ??= bin2hex(random_bytes(32));
 $profile_picture_csrf_token = $_SESSION['profile_picture_csrf_token'] ??= bin2hex(random_bytes(32));
 $profile_picture_message = $_SESSION['profile_picture_message'] ?? '';
 $profile_picture_message_type = $_SESSION['profile_picture_message_type'] ?? 'success';
@@ -296,6 +304,9 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['update_profile'])) {
     <div class="settings-container">
         
         <?php echo $message; ?>
+        <?php if ($deactivationNotice): ?>
+            <div class="alert <?php echo $deactivationNotice[0]; ?>"><?php echo htmlspecialchars($deactivationNotice[1], ENT_QUOTES, 'UTF-8'); ?></div>
+        <?php endif; ?>
 
         <?php if ($profile_picture_message !== ''): ?>
             <div class="alert <?php echo $profile_picture_message_type === 'error' ? 'error' : 'success'; ?>">
@@ -393,7 +404,22 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['update_profile'])) {
         <!-- 3. DANGER ZONE SECTION -->
         <div class="settings-card danger-card">
             <div class="settings-section-title danger-title"><i class="fa fa-triangle-exclamation"></i> Danger Zone</div>
-            <p class="danger-text">Once you delete your account, there is no going back. All your saved profile records and history in the portal will be permanently removed.</p>
+            <p class="danger-text">Temporarily deactivate your account to stop access. You can sign in again with your password to reactivate it. Deleting your account permanently removes it.</p>
+
+            <form action="deactivate_account.php" method="POST"
+                data-confirm-title="Deactivate your account?"
+                data-confirm="Your account will be temporarily disabled. Sign in again with your password whenever you want to reactivate it."
+                data-confirm-label="Deactivate account">
+                <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($account_deactivation_csrf, ENT_QUOTES, 'UTF-8'); ?>">
+                <div class="form-group">
+                    <label for="deactivate_password">Enter Password to Confirm Deactivation</label>
+                    <input type="password" id="deactivate_password" name="confirm_password" class="settings-input" autocomplete="current-password" required>
+                </div>
+                <button type="submit" class="btn btn-primary-action">Deactivate My Account</button>
+            </form>
+
+            <hr style="border:0; border-top:1px solid #FED7D7; margin:24px 0;">
+            <p class="danger-text">Deleting is permanent and cannot be undone.</p>
             
             <form action="delete_account.php" method="POST"
                 data-confirm-title="Delete your account?"
