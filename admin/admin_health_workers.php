@@ -8,6 +8,10 @@ if (!isset($_SESSION['role']) || ($_SESSION['role'] !== 'Super Admin' && $_SESSI
     exit();
 }
 
+if (empty($_SESSION['worker_status_csrf'])) {
+    $_SESSION['worker_status_csrf'] = bin2hex(random_bytes(32));
+}
+
 // 2. UPDATE ADMIN/SUPER ADMIN ACTIVITY (Ginagawang 'Online' ang kasalukuyang nagbubukas ng page)
 if (isset($_SESSION['user_id'])) {
     $current_id = $_SESSION['user_id'];
@@ -20,12 +24,13 @@ if (isset($_SESSION['user_id'])) {
 }
 
 // 3. FETCH PERSONNEL DATA (Admin at Super Admin lang, na may Online/Offline Status)
-$query = "SELECT id AS uid, generated_id, first_name, last_name, email, role AS role_type, 
-                 CASE WHEN last_activity IS NOT NULL AND last_activity >= NOW() - INTERVAL 2 MINUTE THEN 'Online' ELSE 'Offline' END AS current_status, 
-                 address, contact_number, last_activity 
+$query = "SELECT id AS uid, generated_id, first_name, last_name, email, role AS role_type,
+                 CASE WHEN status = 'Approved' AND last_activity IS NOT NULL AND last_activity >= NOW() - INTERVAL 2 MINUTE THEN 'Online' ELSE 'Offline' END AS current_status,
+                 address, contact_number, last_activity, status AS account_status
           FROM users 
-          WHERE role IN ('Admin', 'Super Admin') AND status = 'Approved'
-          ORDER BY (last_activity IS NOT NULL AND last_activity >= NOW() - INTERVAL 2 MINUTE) DESC, last_activity DESC, first_name ASC";
+          WHERE (role = 'Admin' AND status IN ('Approved', 'Deactivated', 'Self-Deactivated'))
+             OR (role = 'Super Admin' AND status = 'Approved')
+          ORDER BY (status = 'Approved' AND last_activity IS NOT NULL AND last_activity >= NOW() - INTERVAL 2 MINUTE) DESC, last_activity DESC, first_name ASC";
 
 $result = mysqli_query($conn, $query);
 
@@ -42,6 +47,31 @@ while ($row = mysqli_fetch_assoc($result)) {
     }
 }
 $totalStaffCount = count($personnel);
+$userStatusColumn = $conn->query("SHOW COLUMNS FROM users LIKE 'status'");
+$workerStatusColumn = $conn->query("SHOW COLUMNS FROM health_workers LIKE 'status'");
+$userSupportsDeactivation = false;
+$workerSupportsDeactivation = false;
+if (!$userStatusColumn) {
+    error_log('Could not check worker deactivation schema: ' . $conn->error);
+} elseif ($userStatusDefinition = $userStatusColumn->fetch_assoc()) {
+    $userStatusType = (string) $userStatusDefinition['Type'];
+    $userSupportsDeactivation = strpos($userStatusType, "'Deactivated'") !== false
+        && strpos($userStatusType, "'Self-Deactivated'") !== false;
+}
+if (!$workerStatusColumn) {
+    error_log('Could not check health worker deactivation schema: ' . $conn->error);
+} elseif ($workerStatusDefinition = $workerStatusColumn->fetch_assoc()) {
+    $workerStatusType = (string) $workerStatusDefinition['Type'];
+    $workerSupportsDeactivation = strpos($workerStatusType, "'deactivated'") !== false
+        && strpos($workerStatusType, "'self_deactivated'") !== false;
+}
+$deactivationSchemaReady = $userSupportsDeactivation && $workerSupportsDeactivation;
+if ($userStatusColumn) {
+    $userStatusColumn->free();
+}
+if ($workerStatusColumn) {
+    $workerStatusColumn->free();
+}
 ?>
 
 <!DOCTYPE html>
@@ -86,7 +116,7 @@ $totalStaffCount = count($personnel);
         .summary-label { display: block; color: var(--text-muted); font-size: .7rem; font-weight: 650; }
         .summary-value { display: block; margin-top: 2px; color: var(--text-main); font-size: 1.25rem; line-height: 1.1; font-weight: 750; }
 
-        .directory-toolbar { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(150px, 190px) minmax(150px, 190px); gap: 12px; margin-bottom: 16px; }
+        .directory-toolbar { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(150px, 150px) minmax(150px, 150px) minmax(165px, 175px); gap: 12px; margin-bottom: 16px; }
         .directory-search { position: relative; }
         .directory-search i { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-size: .85rem; pointer-events: none; }
         .directory-search input, .directory-toolbar select { width: 100%; height: 42px; padding: 0 12px; border: 1px solid #DCE4D8; border-radius: 8px; background: #fff; color: var(--text-main); font: inherit; font-size: .82rem; box-sizing: border-box; }
@@ -111,6 +141,7 @@ $totalStaffCount = count($personnel);
         .worker-status { display: inline-flex; align-items: center; gap: 7px; padding: 6px 9px; border-radius: 99px; font-size: .73rem; font-weight: 700; }
         .worker-status.online { background: var(--green-soft); color: var(--green-text); }
         .worker-status.offline { background: #F1F3F5; color: #687384; }
+        .worker-status.deactivated { background: #FFF1F0; color: #B42318; }
         .status-dot { height: 8px; width: 8px; border-radius: 50%; display: inline-block; }
         .online-dot { background-color: #36A269; box-shadow: 0 0 0 3px rgba(54, 162, 105, .13); }
         .offline-dot { background-color: var(--offline); }
@@ -118,8 +149,10 @@ $totalStaffCount = count($personnel);
 
         /* Action Buttons */
         .btn-view { color: var(--dark-sage); font-weight: 600; cursor: pointer; background: none; border: none; font-size: 0.8rem; margin-right: 15px; padding: 0; }
-        .btn-delete { color: var(--error); font-weight: 600; cursor: pointer; background: none; border: none; font-size: 0.8rem; padding: 0; }
-        .btn-view:hover, .btn-delete:hover { text-decoration: underline; }
+        .btn-status { color: var(--error); font-weight: 600; cursor: pointer; background: none; border: none; font-size: 0.8rem; padding: 0; }
+        .btn-status.activate { color: var(--green-text); }
+        .btn-delete { color: var(--error); font-weight: 600; cursor: pointer; background: none; border: none; font-size: 0.8rem; margin-left: 12px; padding: 0; }
+        .btn-view:hover, .btn-status:hover, .btn-delete:hover { text-decoration: underline; }
 
         /* --- MODAL SYSTEM --- */
         .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.4); z-index: 1000; justify-content: center; align-items: center; }
@@ -191,12 +224,7 @@ $totalStaffCount = count($personnel);
         <div class="card-header">
             <h2 style="color: var(--dark-sage); margin: 0;">Personnel Directory</h2>
             <?php if ($_SESSION['role'] === 'Super Admin'): ?>
-                <!-- register_worker.php ay nasa project root, kaya "../" papunta dito.
-                     Ang "redirect" value ay relative sa ROOT din (kaya may "admin/" prefix),
-                     dahil doon ie-evaluate ni register_worker.php ang value na ito.
-                     Destination: admin/super_admin_dashboard.php diretso sa "Pending Staff
-                     Worker Accounts" pad (id="pendingWorkersPad") para doon i-verify/approve. -->
-                <a href="../register_worker.php?redirect=admin/super_admin_dashboard.php%23pendingWorkersPad" class="btn-add"><i class="fa-solid fa-user-plus" aria-hidden="true"></i> Register Worker</a>
+                <a href="../register_worker.php" class="btn-add"><i class="fa-solid fa-user-plus" aria-hidden="true"></i> Register Worker</a>
             <?php endif; ?>
         </div>
 
@@ -210,6 +238,12 @@ $totalStaffCount = count($personnel);
                 <span><span class="summary-label">Online now</span><strong class="summary-value"><?php echo $onlineStaffCount; ?></strong></span>
             </article>
         </section>
+
+        <?php if (!$deactivationSchemaReady): ?>
+            <p role="alert" style="margin:0 0 16px; padding:12px 14px; border:1px solid #F6C4C1; border-radius:8px; background:#FFF1F0; color:#B42318; font-size:.82rem;">
+                Run <code>database_worker_deactivation.sql</code> in phpMyAdmin to enable worker deactivation.
+            </p>
+        <?php endif; ?>
 
         <div class="directory-toolbar" role="search">
             <label class="directory-search">
@@ -226,6 +260,11 @@ $totalStaffCount = count($personnel);
                 <option value="online">Online</option>
                 <option value="offline">Offline</option>
             </select>
+            <select id="personnelAccountFilter" aria-label="Filter by account status">
+                <option value="">All account statuses</option>
+                <option value="approved">Active</option>
+                <option value="deactivated">Deactivated</option>
+            </select>
         </div>
         <p class="directory-result-count" id="directoryResultCount" aria-live="polite"><?php echo $totalStaffCount; ?> personnel</p>
 
@@ -237,6 +276,7 @@ $totalStaffCount = count($personnel);
                     <th>Worker Name</th>
                     <th>Role</th>
                     <th>Live Status</th>
+                    <th>Account Status</th>
                     <th style="text-align:center;">Actions</th>
                 </tr>
             </thead>
@@ -251,10 +291,15 @@ $totalStaffCount = count($personnel);
                     ]));
                     $roleFilter = strtolower(trim($row['role_type'] ?? ''));
                     $statusFilter = strtolower($row['current_status'] ?? '');
+                    $accountStatus = strtolower($row['account_status'] ?? '');
+                    $accountStatusFilter = in_array($row['account_status'], ['Deactivated', 'Self-Deactivated'], true)
+                        ? 'deactivated'
+                        : 'approved';
                 ?>
                 <tr data-search="<?php echo htmlspecialchars($searchText, ENT_QUOTES, 'UTF-8'); ?>"
                     data-role="<?php echo htmlspecialchars($roleFilter, ENT_QUOTES, 'UTF-8'); ?>"
-                    data-status="<?php echo htmlspecialchars($statusFilter, ENT_QUOTES, 'UTF-8'); ?>">
+                    data-status="<?php echo htmlspecialchars($statusFilter, ENT_QUOTES, 'UTF-8'); ?>"
+                    data-account-status="<?php echo $accountStatusFilter; ?>">
                     <td><span class="id-badge"><?php echo htmlspecialchars($row['generated_id'] ?? 'N/A'); ?></span></td>
                     <td>
                         <span class="worker-name"><?php echo htmlspecialchars($row['first_name'] . ' ' . $row['last_name']); ?></span><br>
@@ -264,9 +309,15 @@ $totalStaffCount = count($personnel);
                         <span class="role-badge"><?php echo htmlspecialchars(strtoupper($row['role_type'])); ?></span>
                     </td>
                     <td>
-                        <span class="worker-status <?php echo ($row['current_status'] === 'Online') ? 'online' : 'offline'; ?>">
-                            <span class="status-dot <?php echo ($row['current_status'] === 'Online') ? 'online-dot' : 'offline-dot'; ?>"></span>
-                            <?php echo htmlspecialchars($row['current_status']); ?>
+                        <?php $accountIsDeactivated = in_array($row['account_status'], ['Deactivated', 'Self-Deactivated'], true); ?>
+                        <span class="worker-status <?php echo $accountIsDeactivated ? 'deactivated' : (($row['current_status'] === 'Online') ? 'online' : 'offline'); ?>">
+                            <?php if (!$accountIsDeactivated): ?><span class="status-dot <?php echo ($row['current_status'] === 'Online') ? 'online-dot' : 'offline-dot'; ?>"></span><?php endif; ?>
+                            <?php echo htmlspecialchars($accountIsDeactivated ? 'Unavailable' : $row['current_status']); ?>
+                        </span>
+                    </td>
+                    <td>
+                        <span class="worker-status <?php echo !$accountIsDeactivated ? 'online' : 'deactivated'; ?>">
+                            <?php echo htmlspecialchars($accountIsDeactivated ? 'Deactivated' : 'Active'); ?>
                         </span>
                     </td>
                     <td style="text-align:center;">
@@ -281,11 +332,27 @@ $totalStaffCount = count($personnel);
                             contact: '<?php echo $row['contact_number']; ?>'
                         })">View Profile</button>
                         
-                        <button class="btn-delete" onclick="confirmDelete('<?php echo $row['uid']; ?>', '<?php echo $row['role_type']; ?>', '<?php echo addslashes($row['first_name']); ?>')">Delete</button>
+                        <?php if ($row['role_type'] === 'Admin' && $deactivationSchemaReady): ?>
+                            <button type="button" class="btn-status <?php echo $accountIsDeactivated ? 'activate' : ''; ?>"
+                                data-worker-status-id="<?php echo (int) $row['uid']; ?>"
+                                data-worker-status-new="<?php echo in_array($row['account_status'], ['Deactivated', 'Self-Deactivated'], true) ? 'Approved' : 'Deactivated'; ?>"
+                                data-worker-name="<?php echo htmlspecialchars(trim($row['first_name'] . ' ' . $row['last_name']), ENT_QUOTES, 'UTF-8'); ?>">
+                                <?php echo in_array($row['account_status'], ['Deactivated', 'Self-Deactivated'], true) ? 'Reactivate' : 'Deactivate'; ?>
+                            </button>
+                        <?php elseif ($row['role_type'] === 'Admin'): ?>
+                            <span title="Run database_worker_deactivation.sql first" style="color:var(--text-muted); font-size:.75rem;">Unavailable</span>
+                        <?php endif; ?>
+                        <?php if ($_SESSION['role'] === 'Super Admin' && $row['role_type'] === 'Admin'): ?>
+                            <button type="button" class="btn-delete"
+                                data-worker-delete-id="<?php echo (int) $row['uid']; ?>"
+                                data-worker-name="<?php echo htmlspecialchars(trim($row['first_name'] . ' ' . $row['last_name']), ENT_QUOTES, 'UTF-8'); ?>">
+                                Delete
+                            </button>
+                        <?php endif; ?>
                     </td>
                 </tr>
                 <?php endforeach; ?>
-                <tr id="directoryEmptyRow" hidden><td colspan="5" class="empty-row">No personnel match these filters.</td></tr>
+                <tr id="directoryEmptyRow" hidden><td colspan="6" class="empty-row">No personnel match these filters.</td></tr>
             </tbody>
         </table>
         </div>
@@ -346,24 +413,46 @@ $totalStaffCount = count($personnel);
     </div>
 </div>
 
-<div class="modal-overlay" id="deleteConfirmModal">
+<div class="modal-overlay" id="accountStatusModal">
     <div class="modal-pad" style="width: 400px;">
-        <form id="deleteForm" action="delete_worker.php" method="POST">
+        <form id="accountStatusForm" action="toggle_worker_status.php" method="POST">
             <div class="modal-body" style="padding-top: 35px;">
-                <h3 style="margin:0; color: #2D3748;">Confirm Deletion</h3>
-                <p id="deleteMsg" style="color: #718096; font-size: 0.9rem; line-height: 1.5; margin-top: 10px;"></p>
+                <h3 id="accountStatusTitle" style="margin:0; color: #2D3748;">Confirm Account Change</h3>
+                <p id="accountStatusMsg" style="color: #718096; font-size: 0.9rem; line-height: 1.5; margin-top: 10px;"></p>
 
-                <input type="hidden" name="id" id="deleteTargetId">
-                <input type="hidden" name="type" id="deleteTargetType">
+                <input type="hidden" name="id" id="accountStatusTargetId">
+                <input type="hidden" name="new_status" id="accountStatusTargetValue">
+                <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['worker_status_csrf'], ENT_QUOTES, 'UTF-8'); ?>">
 
                 <div class="form-group" style="margin-top: 15px;">
                     <label>Enter Your Password to Confirm</label>
-                    <input type="password" name="confirm_password" id="deleteConfirmPassword" required autocomplete="current-password">
+                    <input type="password" name="confirm_password" id="accountStatusPassword" required autocomplete="current-password">
                 </div>
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn-action-secondary" onclick="closeModal('deleteConfirmModal')">Cancel</button>
-                <button type="submit" class="btn-action-danger" style="border:none; cursor:pointer;">Delete Personnel</button>
+                <button type="button" class="btn-action-secondary" onclick="closeModal('accountStatusModal')">Cancel</button>
+                <button type="submit" id="accountStatusSubmit" class="btn-action-danger" style="border:none; cursor:pointer;">Deactivate Account</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="modal-overlay" id="deleteWorkerModal">
+    <div class="modal-pad" style="width: 400px;">
+        <form action="delete_worker_account.php" method="POST">
+            <div class="modal-body" style="padding-top: 35px;">
+                <h3 style="margin:0; color:#B42318;">Delete Worker Account?</h3>
+                <p id="deleteWorkerMsg" style="color:#718096; font-size:.9rem; line-height:1.5; margin-top:10px;"></p>
+                <input type="hidden" name="id" id="deleteWorkerTargetId">
+                <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['worker_status_csrf'], ENT_QUOTES, 'UTF-8'); ?>">
+                <div class="form-group" style="margin-top:15px;">
+                    <label for="deleteWorkerPassword">Super Admin Password</label>
+                    <input type="password" name="confirm_password" id="deleteWorkerPassword" required autocomplete="current-password">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn-action-secondary" onclick="closeModal('deleteWorkerModal')">Cancel</button>
+                <button type="submit" class="btn-action-danger">Delete Permanently</button>
             </div>
         </form>
     </div>
@@ -394,15 +483,28 @@ $totalStaffCount = count($personnel);
         document.getElementById('profileModal').style.display = 'flex';
     }
 
-    function confirmDelete(id, type, name) {
-            document.getElementById('deleteMsg').innerHTML = `Are you sure you want to remove <strong>${name}</strong>? This will permanently delete their account and access.`;
+    function confirmAccountStatus(id, newStatus, name) {
+        const deactivating = newStatus === 'Deactivated';
+        document.getElementById('accountStatusTitle').textContent = deactivating ? 'Deactivate Worker Account?' : 'Reactivate Worker Account?';
+        document.getElementById('accountStatusMsg').textContent = deactivating
+            ? `Deactivate ${name}? Their records will remain, but they will no longer be able to access the system.`
+            : `Reactivate ${name}? They will be able to sign in again.`;
+        document.getElementById('accountStatusTargetId').value = id;
+        document.getElementById('accountStatusTargetValue').value = newStatus;
+        document.getElementById('accountStatusPassword').value = '';
+        const submitButton = document.getElementById('accountStatusSubmit');
+        submitButton.textContent = deactivating ? 'Deactivate Account' : 'Reactivate Account';
+        submitButton.className = deactivating ? 'btn-action-danger' : 'btn-action-main';
+        document.getElementById('accountStatusModal').style.display = 'flex';
+    }
 
-            document.getElementById('deleteTargetId').value = id;
-            document.getElementById('deleteTargetType').value = type;
-            document.getElementById('deleteConfirmPassword').value = '';
-
-            document.getElementById('deleteConfirmModal').style.display = 'flex';
-        }
+    function confirmDeleteWorker(id, name) {
+        document.getElementById('deleteWorkerMsg').textContent =
+            `Permanently delete ${name} and their worker account? This cannot be undone.`;
+        document.getElementById('deleteWorkerTargetId').value = id;
+        document.getElementById('deleteWorkerPassword').value = '';
+        document.getElementById('deleteWorkerModal').style.display = 'flex';
+    }
 
     function closeModal(id) {
         document.getElementById(id).style.display = 'none';
@@ -432,9 +534,25 @@ $totalStaffCount = count($personnel);
     }
 
     document.addEventListener('DOMContentLoaded', function() {
+        document.querySelectorAll('[data-worker-status-id]').forEach(function(button) {
+            button.addEventListener('click', function() {
+                confirmAccountStatus(
+                    this.dataset.workerStatusId,
+                    this.dataset.workerStatusNew,
+                    this.dataset.workerName
+                );
+            });
+        });
+        document.querySelectorAll('[data-worker-delete-id]').forEach(function(button) {
+            button.addEventListener('click', function() {
+                confirmDeleteWorker(this.dataset.workerDeleteId, this.dataset.workerName);
+            });
+        });
+
         const searchInput = document.getElementById('personnelSearch');
         const roleFilter = document.getElementById('personnelRoleFilter');
-        const statusFilter = document.getElementById('personnelStatusFilter');
+        const liveStatusFilter = document.getElementById('personnelStatusFilter');
+        const accountStatusFilter = document.getElementById('personnelAccountFilter');
         const resultCount = document.getElementById('directoryResultCount');
         const emptyRow = document.getElementById('directoryEmptyRow');
         const rows = Array.from(document.querySelectorAll('#personnelTable tbody tr[data-search]'));
@@ -442,13 +560,15 @@ $totalStaffCount = count($personnel);
         function filterPersonnel() {
             const searchTerm = searchInput.value.trim().toLowerCase();
             const selectedRole = roleFilter.value;
-            const selectedStatus = statusFilter.value;
+            const selectedStatus = liveStatusFilter.value;
+            const selectedAccountStatus = accountStatusFilter.value;
             let visibleCount = 0;
 
             rows.forEach(function(row) {
                 const matches = row.dataset.search.includes(searchTerm)
                     && (!selectedRole || row.dataset.role === selectedRole)
-                    && (!selectedStatus || row.dataset.status === selectedStatus);
+                    && (!selectedStatus || row.dataset.status === selectedStatus)
+                    && (!selectedAccountStatus || row.dataset.accountStatus === selectedAccountStatus);
                 row.hidden = !matches;
                 if (matches) visibleCount++;
             });
@@ -462,7 +582,8 @@ $totalStaffCount = count($personnel);
 
         searchInput.addEventListener('input', filterPersonnel);
         roleFilter.addEventListener('change', filterPersonnel);
-        statusFilter.addEventListener('change', filterPersonnel);
+        liveStatusFilter.addEventListener('change', filterPersonnel);
+        accountStatusFilter.addEventListener('change', filterPersonnel);
         filterPersonnel();
     });
 </script>
