@@ -625,14 +625,25 @@ foreach ($schedule_categories as $category => $label) {
         }
 
         .sched-card { 
-            background: var(--white); padding: 20px; border-radius: 15px; margin-bottom: 15px; 
+            background: var(--white); padding: 18px; border-radius: 14px; margin-bottom: 12px;
             display: flex; flex-direction: column; gap: 0;
-            box-shadow: 0 4px 10px rgba(0,0,0,0.04); border-left: 6px solid var(--sage);
-            border: 1px solid #eef2ee;
+            box-shadow: 0 3px 12px rgba(31, 51, 25, 0.055);
+            border: 1px solid #e8eee5;
+            border-left: 4px solid var(--sage);
+            transition: box-shadow .18s ease, transform .18s ease;
         }
-        .sched-card-main { display: flex; justify-content: space-between; align-items: center; gap: 15px; }
-        .sched-left { display: flex; align-items: center; gap: 20px; }
-        .sched-right { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+        .sched-card:hover { box-shadow: 0 7px 18px rgba(31, 51, 25, 0.09); transform: translateY(-1px); }
+        .sched-card-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 20px; }
+        .sched-left { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: center; gap: 16px; min-width: 0; }
+        .sched-details { min-width: 0; }
+        .sched-patient-name { margin: 0 0 6px; color: #26351f; font-size: 1rem; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+        .schedule-type-badge { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 6px; padding: 3px 8px; border-radius: 999px; background: #edf4e8; color: #45633a; font-size: .7rem; font-weight: 700; letter-spacing: .025em; }
+        .schedule-type-badge.is-checkup { background: #eef2f6; color: #526174; }
+        .schedule-service { margin: 0 0 6px; color: #334155; font-size: .88rem; line-height: 1.4; overflow-wrap: anywhere; }
+        .schedule-service-label { color: #788276; font-size: .73rem; font-weight: 600; }
+        .schedule-time { display: inline-flex; align-items: center; gap: 6px; color: #7b8490; font-size: .76rem; }
+        .schedule-time i { color: var(--sage); }
+        .sched-right { display: flex; flex-direction: column; align-items: flex-end; gap: 9px; }
 
         .worker-note-strip {
             margin-top: 14px;
@@ -648,9 +659,9 @@ foreach ($schedule_categories as $category => $label) {
             line-height: 1.5;
         }
         .worker-note-strip i { flex-shrink: 0; margin-top: 2px; color: #b45309; }
-        .date-badge { background: #f1f4ea; padding: 10px; border-radius: 10px; text-align: center; min-width: 75px; border: 1px solid #e2e8f0; }
+        .date-badge { background: #f1f5ed; padding: 9px 6px; border-radius: 11px; text-align: center; width: 58px; min-width: 58px; border: 1px solid #e4ebdf; }
 
-        .status-pill { padding: 6px 14px; border-radius: 20px; font-size: 0.75rem; font-weight: bold; text-transform: uppercase; }
+        .status-pill { padding: 6px 10px; border-radius: 20px; font-size: 0.68rem; font-weight: bold; text-transform: uppercase; text-align: center; letter-spacing: .025em; }
         .pending { background: #fffcf0; color: #b7791f; border: 1px solid #ecc94b; }
         .approved, .request-approved, .reschedule-approved { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
         .completed { background: #f0f4e8; color: var(--green); border: 1px solid var(--light); }
@@ -674,6 +685,24 @@ foreach ($schedule_categories as $category => $label) {
             font-weight: 600;
         }
         .btn-cancel-resched:hover { background: #fff1f0; border-color: #d98b86; }
+
+        @media (max-width: 700px) {
+            #main { padding: 22px 16px 40px; }
+            .schedule-group { padding: 14px; }
+            .sched-card { padding: 14px; }
+            .sched-card-main { grid-template-columns: minmax(0, 1fr); gap: 13px; }
+            .sched-right { flex-direction: row; align-items: center; justify-content: flex-start; flex-wrap: wrap; padding-left: 74px; }
+        }
+        @media (max-width: 420px) {
+            #main { padding: 16px 10px 32px; }
+            .schedule-group { padding: 11px; }
+            .sched-left { grid-template-columns: 48px minmax(0, 1fr); gap: 11px; align-items: start; }
+            .date-badge { width: 48px; min-width: 48px; padding: 8px 4px; }
+            .sched-patient-name { font-size: .94rem; }
+            .schedule-service { font-size: .82rem; }
+            .sched-right { padding-left: 59px; }
+            .btn-resched, .btn-cancel-resched { font-size: .74rem; padding: 6px 9px; }
+        }
 
         .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; background-color: rgba(0,0,0,0.5); align-items: center; justify-content: center; }
         .modal-content { background: var(--white); padding: 30px; border-radius: 15px; width: 100%; max-width: 450px; border-top: 6px solid var(--green); position: relative; }
@@ -723,20 +752,35 @@ foreach ($schedule_categories as $category => $label) {
                             if (preg_match('/\|\s*Worker note:\s*(.+?)(?=\s*\||$)/i', $row['notes'] ?? '', $wn_match)) {
                                 $worker_note_text = trim($wn_match[1]);
                             }
+                            $appointment_type_label = $row['appointment_type'] ?? 'Check-up';
+                            $service_type_label = trim((string) ($row['service_type'] ?? ''));
+                            if (strcasecmp($service_type_label, $appointment_type_label) === 0 || $service_type_label === '') {
+                                $service_type_label = $appointment_type_label === 'Immunization'
+                                    ? 'Vaccine details not specified'
+                                    : 'Check-up details not specified';
+                            }
                         ?>
                     <div class="sched-card">
                         <div class="sched-card-main">
                         <div class="sched-left">
                             <div class="date-badge">
-                                <span style="font-size: 0.75rem; color: #888; text-transform: uppercase; font-weight: 600;"><?= date('M', strtotime($row['schedule_date'])) ?></span><br>
-                                <b style="font-size: 1.4rem; color: var(--green);"><?= date('d', strtotime($row['schedule_date'])) ?></b>
+                                <span style="font-size: 0.68rem; color: #788276; text-transform: uppercase; font-weight: 700;"><?= date('M', strtotime($row['schedule_date'])) ?></span><br>
+                                <b style="font-size: 1.3rem; color: var(--green); line-height:1.2;"><?= date('d', strtotime($row['schedule_date'])) ?></b>
                             </div>
-                            <div>
-                                <h3 style="margin:0; color: #333; font-size: 1.1rem;"><?= htmlspecialchars($row['patient_name']) ?></h3>
-                                <p style="margin:3px 0; color: var(--muted); font-size: 0.9rem;">
-                                    <i class="fa fa-shield-halved" style="color: var(--sage);"></i> <?= htmlspecialchars($row['service_type']) ?>
+                            <div class="sched-details">
+                                <h3 class="sched-patient-name"><?= htmlspecialchars($row['patient_name'], ENT_QUOTES, 'UTF-8') ?></h3>
+                                <span class="schedule-type-badge<?= $appointment_type_label === 'Check-up' ? ' is-checkup' : '' ?>">
+                                    <i class="fa <?= $appointment_type_label === 'Immunization' ? 'fa-syringe' : 'fa-stethoscope' ?>" aria-hidden="true"></i>
+                                    <?= htmlspecialchars($appointment_type_label, ENT_QUOTES, 'UTF-8') ?>
+                                </span>
+                                <p class="schedule-service">
+                                    <span class="schedule-service-label"><?= $appointment_type_label === 'Immunization' ? 'VACCINE' : 'APPOINTMENT' ?></span>
+                                    <?= htmlspecialchars($service_type_label, ENT_QUOTES, 'UTF-8') ?>
+                                    <?php if (!empty($row['dose_number'])): ?><strong> · Dose <?= (int) $row['dose_number'] ?></strong><?php endif; ?>
                                 </p>
-                                <small style="color: #888;"><i class="fa fa-clock"></i> Oras: <?= !empty($row['schedule_time']) ? date('h:i A', strtotime($row['schedule_time'])) : 'Naka-schedule' ?></small>
+                                <small class="schedule-time"><i class="fa fa-clock" aria-hidden="true"></i>
+                                    <?= !empty($row['schedule_time']) ? date('h:i A', strtotime($row['schedule_time'])) : 'Time to be confirmed' ?>
+                                </small>
                             </div>
                         </div>
                         
@@ -811,7 +855,10 @@ foreach ($schedule_categories as $category => $label) {
                             </div>
                             <div>
                                 <h3 style="margin:0; color: #333; font-size: 1.1rem;"><?= htmlspecialchars($row['patient_name']) ?></h3>
-                                <p style="margin:3px 0; color: var(--muted); font-size: 0.9rem;"><?= htmlspecialchars($row['service_type']) ?></p>
+                                <p style="margin:3px 0; color: var(--muted); font-size: 0.9rem;">Appointment type: <strong><?= htmlspecialchars($row['appointment_type'] ?? 'Check-up', ENT_QUOTES, 'UTF-8') ?></strong></p>
+                                <p style="margin:3px 0; color: var(--muted); font-size: 0.9rem;">Bakuna / check-up: <strong><?= htmlspecialchars($row['service_type'], ENT_QUOTES, 'UTF-8') ?></strong>
+                                    <?php if (!empty($row['dose_number'])): ?> — Dose <?= (int) $row['dose_number'] ?><?php endif; ?>
+                                </p>
                                 <small style="color: #888;">Petsa: <?= date('F j, Y', strtotime($row['schedule_date'])) ?></small>
                             </div>
                         </div>
@@ -833,7 +880,10 @@ foreach ($schedule_categories as $category => $label) {
                             </div>
                             <div>
                                 <h3 style="margin:0; color: #333; font-size: 1.1rem;"><?= htmlspecialchars($row['patient_name']) ?></h3>
-                                <p style="margin:3px 0; color: var(--muted); font-size: 0.9rem;"><?= htmlspecialchars($row['service_type']) ?></p>
+                                <p style="margin:3px 0; color: var(--muted); font-size: 0.9rem;">Appointment type: <strong><?= htmlspecialchars($row['appointment_type'] ?? 'Check-up', ENT_QUOTES, 'UTF-8') ?></strong></p>
+                                <p style="margin:3px 0; color: var(--muted); font-size: 0.9rem;">Bakuna / check-up: <strong><?= htmlspecialchars($row['service_type'], ENT_QUOTES, 'UTF-8') ?></strong>
+                                    <?php if (!empty($row['dose_number'])): ?> — Dose <?= (int) $row['dose_number'] ?><?php endif; ?>
+                                </p>
                                 <small style="color: #888;">Current date: <?= date('F j, Y', strtotime($row['schedule_date'])) ?></small>
                                 <?php foreach ($row['original_dates'] as $original_date): ?>
                                     <small style="display:block; color: #888;">Previous date: <?= htmlspecialchars($original_date) ?></small>

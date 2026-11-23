@@ -452,6 +452,10 @@ if ($pregnancyStatusSchemaReady) {
                     let checkupRows = '';
                     if(checkups.length > 0) {
                         checkups.forEach((chk) => {
+                            const vaccineAmount = chk.vaccine_amount && chk.vaccine_amount_unit
+                                ? escapeMaternalValue(chk.vaccine_amount + ' ' + chk.vaccine_amount_unit)
+                                : 'N/A';
+                            const vaccineName = escapeMaternalValue(chk.vaccine_given || 'None');
                             checkupRows += `
                                 <tr>
                                     <td style="border: 1px solid #e5eadc; padding: 8px; text-align:center;">${chk.checkup_date || '--'}</td>
@@ -459,12 +463,14 @@ if ($pregnancyStatusSchemaReady) {
                                     <td style="border: 1px solid #e5eadc; padding: 8px; text-align:center;">${chk.weight_kg || '--'} kg</td>
                                     <td style="border: 1px solid #e5eadc; padding: 8px; text-align:center;">${chk.bp || '--'}</td>
                                     <td style="border: 1px solid #e5eadc; padding: 8px; text-align:center;">${chk.fetal_heart_rate || '--'} bpm</td>
+                                    <td style="border: 1px solid #e5eadc; padding: 8px; text-align:center;">${vaccineName}</td>
+                                    <td style="border: 1px solid #e5eadc; padding: 8px; text-align:center;">${vaccineAmount}</td>
                                     <td style="border: 1px solid #e5eadc; padding: 8px;">${chk.remarks || 'None'}</td>
                                 </tr>
                             `;
                         });
                     } else {
-                        checkupRows = `<tr><td colspan="6" style="border: 1px solid #e5eadc; padding: 15px; text-align:center; color:#888;">No monthly check-ups have been recorded for this pregnancy yet.</td></tr>`;
+                        checkupRows = `<tr><td colspan="8" style="border: 1px solid #e5eadc; padding: 15px; text-align:center; color:#888;">No monthly check-ups have been recorded for this pregnancy yet.</td></tr>`;
                     }
 
                     body.innerHTML = `
@@ -493,6 +499,8 @@ if ($pregnancyStatusSchemaReady) {
                                             <th style="border: 1px solid #e5eadc; padding: 8px;">Weight</th>
                                             <th style="border: 1px solid #e5eadc; padding: 8px;">BP</th>
                                             <th style="border: 1px solid #e5eadc; padding: 8px;">FHR</th>
+                                            <th style="border: 1px solid #e5eadc; padding: 8px;">Vaccine</th>
+                                            <th style="border: 1px solid #e5eadc; padding: 8px;">Vaccine Amount</th>
                                             <th style="border: 1px solid #e5eadc; padding: 8px;">Remarks</th>
                                         </tr>
                                     </thead>
@@ -514,6 +522,16 @@ if ($pregnancyStatusSchemaReady) {
 
     function closeModal() {
         document.getElementById('detailsModal').style.display = "none";
+    }
+
+    function escapeMaternalValue(value) {
+        return String(value ?? '').replace(/[&<>"']/g, character => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        })[character]);
     }
 
     window.onclick = function(event) {
