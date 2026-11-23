@@ -479,6 +479,7 @@ $report_date = date('F j, Y g:i A');
                         <th>AOG (Weeks)</th>
                         <th>Weight / BP</th>
                         <th>Bakunang Ibinigay</th>
+                        <th>Amount</th>
                         <th>Remarks / Details</th>
                     </tr>
                 </thead>
@@ -491,12 +492,13 @@ $report_date = date('F j, Y g:i A');
                                 <td><span style="color: #3182CE; font-weight: bold;"><?php echo htmlspecialchars($chk['gestational_age_weeks'] ?? 'Not specified'); ?> Weeks</span></td>
                                 <td><?php echo htmlspecialchars($chk['weight_kg'] ?? '0'); ?> kg / <?php echo htmlspecialchars($chk['bp'] ?? 'N/A'); ?></td>
                                 <td><?php echo htmlspecialchars($chk['vaccine_given'] ?? 'Wala'); ?></td>
+                                <td><?php echo !empty($chk['vaccine_amount']) && !empty($chk['vaccine_amount_unit']) ? htmlspecialchars($chk['vaccine_amount'] . ' ' . $chk['vaccine_amount_unit'], ENT_QUOTES, 'UTF-8') : 'N/A'; ?></td>
                                 <td><?php echo htmlspecialchars(substr($chk['remarks'] ?? 'Walang remarks', 0, 40)) . '...'; ?></td>
                             </tr>
                         <?php endforeach; ?>
                     <?php else: ?>
                         <tr>
-                            <td colspan="6" class="no-records">Wala pang naitalang session o check-up record ang pasyenteng ito mula sa Maternal Records.</td>
+                            <td colspan="7" class="no-records">Wala pang naitalang session o check-up record ang pasyenteng ito mula sa Maternal Records.</td>
                         </tr>
                     <?php endif; ?>
                 </tbody>
@@ -568,10 +570,11 @@ $report_date = date('F j, Y g:i A');
                             <td>${escapeHtml(checkup.trimester || 'N/A')}<br>${escapeHtml(checkup.gestational_age_weeks || 'N/A')} weeks</td>
                             <td>${vitalSigns}</td>
                             <td>${escapeHtml(checkup.vaccine_given || 'Wala')}</td>
+                            <td>${checkup.vaccine_amount && checkup.vaccine_amount_unit ? escapeHtml(checkup.vaccine_amount + ' ' + checkup.vaccine_amount_unit) : 'N/A'}</td>
                             <td>${remarks}</td>
                         </tr>`;
                 }).join('')
-                : '<tr><td colspan="5" style="text-align:center;">Wala pang naitalang check-up o health record.</td></tr>';
+                : '<tr><td colspan="6" style="text-align:center;">Wala pang naitalang check-up o health record.</td></tr>';
 
             let htmlContent = `
                 <div class="report-page" id="activeReportPage" data-filename="${escapeHtml(safeFileName || 'Maternal_Record')}_Health_Record">
@@ -617,6 +620,7 @@ $report_date = date('F j, Y g:i A');
                                 <th>Trimester / AOG</th>
                                 <th>Vital Signs</th>
                                 <th>Vaccine Given</th>
+                                <th>Amount</th>
                                 <th>Remarks / Details</th>
                             </tr>
                         </thead>

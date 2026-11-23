@@ -140,6 +140,29 @@ $sql = "SELECT r.id as mother_id, r.client_fname as first_name, r.client_lname a
         WHERE r.status = 'Approved'
         ORDER BY r.client_fname ASC";
 $result = mysqli_query($conn, $sql);
+$schedulePatientColumn = mysqli_query($conn, "SHOW COLUMNS FROM schedules LIKE 'patient_id'");
+$recordScheduleColumn = mysqli_query($conn, "SHOW COLUMNS FROM maternal_records LIKE 'schedule_id'");
+$recordVaccineColumn = mysqli_query($conn, "SHOW COLUMNS FROM maternal_records LIKE 'vaccine_given'");
+$vaccineFieldReady = $recordVaccineColumn && mysqli_num_rows($recordVaccineColumn) > 0;
+$maternalVaccineAmountReady = true;
+foreach ([
+    'vaccine_amount' => 'DECIMAL(10,3) NULL AFTER tetanus_vaccine_date',
+    'vaccine_amount_unit' => 'VARCHAR(10) NULL AFTER vaccine_amount'
+] as $columnName => $columnDefinition) {
+    $columnResult = $conn->query("SHOW COLUMNS FROM maternal_records LIKE '{$columnName}'");
+    if (!$columnResult) {
+        $maternalVaccineAmountReady = false;
+        $maternalVaccineAmountError = $conn->error;
+        break;
+    }
+    if ($columnResult->num_rows === 0 && !$conn->query(
+        "ALTER TABLE maternal_records ADD COLUMN {$columnName} {$columnDefinition}"
+    )) {
+        $maternalVaccineAmountReady = false;
+        $maternalVaccineAmountError = $conn->error;
+        break;
+    }
+}
 $maternalHistoryResult = $conn->query("SELECT * FROM maternal_records ORDER BY checkup_date DESC, id DESC");
 $maternalHistoryLoadError = $maternalHistoryResult ? null : $conn->error;
 $maternalHistoryMap = [];
@@ -149,11 +172,6 @@ if ($maternalHistoryResult) {
         $maternalHistoryMap[$motherId][] = $historyRow;
     }
 }
-
-$schedulePatientColumn = mysqli_query($conn, "SHOW COLUMNS FROM schedules LIKE 'patient_id'");
-$recordScheduleColumn = mysqli_query($conn, "SHOW COLUMNS FROM maternal_records LIKE 'schedule_id'");
-$recordVaccineColumn = mysqli_query($conn, "SHOW COLUMNS FROM maternal_records LIKE 'vaccine_given'");
-$vaccineFieldReady = $recordVaccineColumn && mysqli_num_rows($recordVaccineColumn) > 0;
 $maternalVaccineResult = $conn->query("SELECT id, vaccine_name, available_stock FROM vaccines WHERE category = 'Maternal' ORDER BY vaccine_name ASC");
 $maternalVaccineLoadError = $maternalVaccineResult ? null : $conn->error;
 $maternalVaccineCount = $maternalVaccineResult ? $maternalVaccineResult->num_rows : 0;
@@ -484,6 +502,11 @@ if (!$recordNotice && isset($_GET['success'])) {
                 Run <code>database_maternal_vaccine_field.sql</code> in phpMyAdmin to save vaccine names in maternal health records.
             </div>
         <?php endif; ?>
+        <?php if (!$maternalVaccineAmountReady): ?>
+            <div class="record-notice error" role="alert">
+                Could not prepare maternal vaccine amount fields: <?php echo htmlspecialchars($maternalVaccineAmountError ?? 'Unknown database error', ENT_QUOTES, 'UTF-8'); ?>
+            </div>
+        <?php endif; ?>
 
         <?php if (!$pregnancyStatusSchemaReady): ?>
             <div class="record-notice error" role="alert">
@@ -618,6 +641,7 @@ if (!$recordNotice && isset($_GET['success'])) {
                             <th>Trimester / AOG</th>
                             <th>Wt / BP</th>
                             <th>Vaccine</th>
+                            <th>Amount</th>
                             <th>Next Visit</th>
                             <th>Remarks</th>
                         </tr>
@@ -722,12 +746,24 @@ if (!$recordNotice && isset($_GET['success'])) {
                 </select>
                 <?php if ($maternalVaccineResult && $maternalVaccineCount === 0): ?>
                     <small style="display:block; margin-top:-8px; margin-bottom:12px; color:#991b1b;">
-                        Wala pang Maternal vaccine sa inventory. <a href="vaccine_inventory.php" target="_blank" rel="noopener">Magdagdag ng Maternal vaccine at stock</a> muna.
+                        No vaccines available in stock. Please add vaccines to the inventory first.
                     </small>
                 <?php endif; ?>
                 <label for="maternalVaccineQuantity">Quantity Used (stock units):</label>
                 <input type="number" name="vaccine_quantity" id="maternalVaccineQuantity" min="1" value="1" disabled>
-                <small style="display:block; margin-top:-8px; margin-bottom:12px;">Awtomatikong mababawas ang quantity kapag na-save ang record.</small>
+                <label for="maternalVaccineAmount">Vaccine Amount Administered:</label>
+                <div style="display:flex; gap:8px; margin-bottom:12px;">
+                    <input type="number" name="vaccine_amount" id="maternalVaccineAmount" min="0.001" max="9999999.999" step="0.001" placeholder="Amount" disabled
+                        style="flex:1; min-width:0;">
+                    <select name="vaccine_amount_unit" id="maternalVaccineAmountUnit" disabled style="width:100px;">
+                        <option value="">Unit</option>
+                        <option value="mg">mg</option>
+                        <option value="mcg">mcg</option>
+                        <option value="mL">mL</option>
+                        <option value="IU">IU</option>
+                    </select>
+                </div>
+                <small style="display:block; margin-top:-8px; margin-bottom:12px;">Enter the amount per dose using the unit shown on the vaccine label.</small>
 
                 <!-- ================= 1ST TRIMESTER SPECIFIC FIELDS ================= -->
                 <div id="section_tri1" class="trimester-section active-section">
@@ -1022,11 +1058,12 @@ if (!$recordNotice && isset($_GET['success'])) {
                         <td>${trimester}<br>${weeks > 0 ? escapeMaternalReportValue(weeks) + ' weeks' : 'N/A'}</td>
                         <td>${escapeMaternalReportValue(record.weight_kg || 'N/A')} kg<br>${escapeMaternalReportValue(record.bp || 'N/A')}</td>
                         <td>${escapeMaternalReportValue(record.vaccine_given || record.tt_status || 'None')}</td>
+                        <td>${record.vaccine_amount && record.vaccine_amount_unit ? escapeMaternalReportValue(record.vaccine_amount + ' ' + record.vaccine_amount_unit) : 'N/A'}</td>
                         <td>${escapeMaternalReportValue(record.next_visit_date || 'N/A')}</td>
                         <td>${escapeMaternalReportValue(remarks)}</td>
                     </tr>`;
             }).join('')
-            : '<tr><td class="maternal-report-empty" colspan="6">Wala pang naitalang maternal check-up history.</td></tr>';
+            : '<tr><td class="maternal-report-empty" colspan="7">Wala pang naitalang maternal check-up history.</td></tr>';
 
         document.getElementById('maternalReportRows').innerHTML = reportRows;
         document.getElementById('maternalFullHistoryLink').href = 'admin_maternal_history.php?id=' + encodeURIComponent(patient.mother_id);
@@ -1165,12 +1202,18 @@ if (!$recordNotice && isset($_GET['success'])) {
     function updateMaternalVaccineFields() {
         let vaccineSelect = document.getElementById('maternalVaccineSelect');
         let quantityInput = document.getElementById('maternalVaccineQuantity');
+        let amountInput = document.getElementById('maternalVaccineAmount');
+        let amountUnitSelect = document.getElementById('maternalVaccineAmountUnit');
         let tetanusCheckbox = document.getElementById('tetanusCheckbox');
         let vaccineSelected = vaccineSelect.value !== '';
 
         vaccineSelect.required = tetanusCheckbox.checked;
         quantityInput.disabled = !vaccineSelected;
         quantityInput.required = vaccineSelected;
+        amountInput.disabled = !vaccineSelected;
+        amountUnitSelect.disabled = !vaccineSelected;
+        amountInput.required = vaccineSelected;
+        amountUnitSelect.required = vaccineSelected;
     }
 
     <?php if ($openScheduledPatient): ?>
