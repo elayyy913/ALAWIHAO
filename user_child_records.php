@@ -75,7 +75,9 @@ while ($row = $result_children->fetch_assoc()) {
             'administered_by' => $hist['administered_by'] ?? 'Health Worker',
             'remarks' => $hist['remarks'] ?? 'No notes yet',
             'weight_kg' => $hist['weight'] ?? ($hist['weight_kg'] ?? null),
-            'height' => $hist['height'] ?? ($hist['height_cm'] ?? ($hist['length'] ?? null))
+            'height' => $hist['height'] ?? ($hist['height_cm'] ?? ($hist['length'] ?? null)),
+            'vaccine_amount' => $hist['vaccine_amount'] ?? null,
+            'vaccine_amount_unit' => $hist['vaccine_amount_unit'] ?? ''
         ];
     }
 
@@ -408,6 +410,7 @@ while ($row = $result_children->fetch_assoc()) {
     <div class="sub-modal-content">
         <h3 style="color: #2b6cb0; margin-top: 0; font-size: 1.1rem;">Vaccination Health Record</h3>
         <hr style="border:0; border-top:1px solid #eee; margin-bottom:15px;">
+        <p><strong>Vaccine Amount:</strong> <span id="sub_vaccine_amount">--</span></p>
         <p><strong>Timbang (Weight):</strong> <span id="sub_weight">--</span> kg</p>
         <p><strong>Tangkad (Height):</strong> <span id="sub_height">--</span> cm</p>
         <p><strong>Medical Notes / Remarks:</strong></p>
@@ -486,7 +489,9 @@ while ($row = $result_children->fetch_assoc()) {
                     administered_by: data.administered_by || 'Health Worker',
                     remarks: 'Initial record',
                     weight_kg: data.weight_kg || '--',
-                    height: data.height || '--'
+                    height: data.height || '--',
+                    vaccine_amount: null,
+                    vaccine_amount_unit: ''
                 });
             }
 
@@ -537,6 +542,10 @@ while ($row = $result_children->fetch_assoc()) {
     function openHealthRecordModal(encodedData) {
         let record = JSON.parse(decodeURIComponent(encodedData));
         
+        const vaccineAmount = record.vaccine_amount && record.vaccine_amount_unit
+            ? record.vaccine_amount + ' ' + record.vaccine_amount_unit
+            : '--';
+        document.getElementById('sub_vaccine_amount').innerText = vaccineAmount;
         document.getElementById('sub_weight').innerText = record.weight_kg || record.weight || '--';
         document.getElementById('sub_height').innerText = record.height || '--';
         document.getElementById('sub_remarks').innerText = record.remarks || 'No notes available for this immunization date.';

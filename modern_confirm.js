@@ -4,7 +4,12 @@
 
     const styles = `
         .modern-confirm-dialog {
+            position: fixed;
+            inset: 0;
+            margin: auto;
             width: min(420px, calc(100vw - 32px));
+            max-height: calc(100vh - 32px);
+            overflow-y: auto;
             padding: 28px;
             border: 1px solid #e5e9e2;
             border-radius: 18px;
