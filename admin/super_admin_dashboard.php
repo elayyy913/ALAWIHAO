@@ -855,15 +855,15 @@ if (check_table_exists($conn, 'schedules')) {
             <h2 id="statTotalPatients"><?php echo $total_patients; ?></h2>
             <span class="stat-card-note">Approved patient records</span>
         </article>
-        <a class="stat-card" href="admin_child_hr.php">
+        <a class="stat-card" href="admin_child_rec.php">
             <div class="stat-card-head"><h4>APPROVED INFANTS</h4><span class="stat-card-icon"><i class="fa-solid fa-baby" aria-hidden="true"></i></span></div>
             <h2 id="statInfants"><?php echo $total_newborns; ?></h2>
-            <span class="stat-card-note">Child health records</span>
+            <span class="stat-card-note">Child/infant records</span>
         </a>
-        <a class="stat-card" href="admin_maternal_hr.php">
+        <a class="stat-card" href="admin_maternal_rec.php">
             <div class="stat-card-head"><h4>APPROVED MATERNAL</h4><span class="stat-card-icon"><i class="fa-solid fa-person-pregnant" aria-hidden="true"></i></span></div>
             <h2 id="statMaternal"><?php echo $total_pregnant; ?></h2>
-            <span class="stat-card-note">Maternal health records</span>
+            <span class="stat-card-note">Maternal records</span>
         </a>
         <a class="stat-card <?php echo $pending_reschedule_count > 0 ? 'is-attention' : 'is-clear'; ?>" id="pendingApprovalCard" href="schedule_management.php?tab=reschedTab">
             <div class="stat-card-head"><h4>RESCHEDULE REQUESTS</h4><span class="stat-card-icon"><i class="fa-solid fa-calendar-days" aria-hidden="true"></i></span></div>
@@ -873,7 +873,7 @@ if (check_table_exists($conn, 'schedules')) {
         <a class="stat-card" href="admin_health_workers.php">
             <div class="stat-card-head"><h4>HEALTH WORKERS</h4><span class="stat-card-icon"><i class="fa-solid fa-user-nurse" aria-hidden="true"></i></span></div>
             <h2 id="statWorkers"><?php echo $total_workers; ?></h2>
-            <span class="stat-card-note">Approved staff accounts</span>
+            <span class="stat-card-note">Staff accounts</span>
         </a>
     </div>
 
