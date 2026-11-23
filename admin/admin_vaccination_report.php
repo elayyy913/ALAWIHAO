@@ -30,11 +30,22 @@ if ($category === 'maternal') {
     $vaccineFilter = $hasVaccineColumn
         ? "((m.vaccine_given IS NOT NULL AND TRIM(m.vaccine_given) <> '') OR (m.tetanus_vaccine_date IS NOT NULL AND m.tetanus_vaccine_date <> '0000-00-00'))"
         : "(m.tetanus_vaccine_date IS NOT NULL AND m.tetanus_vaccine_date <> '0000-00-00')";
+    $maternalAmountColumn = $conn->query("SHOW COLUMNS FROM maternal_records LIKE 'vaccine_amount'");
+    $maternalAmountUnitColumn = $conn->query("SHOW COLUMNS FROM maternal_records LIKE 'vaccine_amount_unit'");
+    if (!$maternalAmountColumn || !$maternalAmountUnitColumn) {
+        error_log('Could not check maternal vaccine amount report schema: ' . $conn->error);
+        http_response_code(500);
+        exit('Could not generate the maternal vaccination report.');
+    }
+    $maternalAmountSql = $maternalAmountColumn->num_rows > 0 ? 'm.vaccine_amount' : 'NULL';
+    $maternalAmountUnitSql = $maternalAmountUnitColumn->num_rows > 0 ? 'm.vaccine_amount_unit' : 'NULL';
     $sql = "SELECT r.id AS patient_id,
             TRIM(CONCAT_WS(' ', NULLIF(TRIM(r.client_fname), ''), NULLIF(TRIM(r.client_mi), ''), NULLIF(TRIM(r.client_lname), ''))) AS patient_name,
             {$vaccineName} AS vaccine_name,
             COALESCE(NULLIF(m.tetanus_vaccine_date, '0000-00-00'), m.checkup_date) AS administered_date,
-            m.provider_name AS administered_by
+            m.provider_name AS administered_by,
+            {$maternalAmountSql} AS vaccine_amount,
+            {$maternalAmountUnitSql} AS vaccine_amount_unit
         FROM maternal_records m
         INNER JOIN maternal_registration r ON r.id = m.mother_id
         WHERE r.status = 'Approved' AND {$vaccineFilter}
@@ -45,7 +56,9 @@ if ($category === 'maternal') {
     $sql = "SELECT c.id AS patient_id, c.child_name AS patient_name,
             ir.vaccine_taken AS vaccine_name,
             COALESCE(NULLIF(ir.vaccine_date, '0000-00-00'), DATE(ir.created_at)) AS administered_date,
-            ir.administered_by
+            ir.administered_by,
+            ir.vaccine_amount,
+            ir.vaccine_amount_unit
         FROM infant_records ir
         INNER JOIN children c ON c.id = ir.child_id
         WHERE c.status = 'Approved'
@@ -167,6 +180,7 @@ $generatedAt = date('F j, Y g:i A');
             <tr>
                 <th>Patient Name</th>
                 <th>Vaccine / Dose</th>
+                <th>Amount Administered</th>
                 <th>Date Administered</th>
                 <th>Administered By</th>
             </tr>
@@ -177,12 +191,15 @@ $generatedAt = date('F j, Y g:i A');
                 <tr>
                     <td><?= htmlspecialchars($record['patient_name'] ?: 'Not recorded', ENT_QUOTES, 'UTF-8') ?></td>
                     <td><?= htmlspecialchars($record['vaccine_name'] ?: 'Not recorded', ENT_QUOTES, 'UTF-8') ?></td>
+                    <td><?= !empty($record['vaccine_amount']) && !empty($record['vaccine_amount_unit'])
+                        ? htmlspecialchars($record['vaccine_amount'] . ' ' . $record['vaccine_amount_unit'], ENT_QUOTES, 'UTF-8')
+                        : 'Not recorded' ?></td>
                     <td><?= htmlspecialchars($formatDate($record['administered_date']), ENT_QUOTES, 'UTF-8') ?></td>
                     <td><?= htmlspecialchars($record['administered_by'] ?: 'Not recorded', ENT_QUOTES, 'UTF-8') ?></td>
                 </tr>
                 <?php endforeach; ?>
             <?php else: ?>
-                <tr><td colspan="4">No administered vaccine records were found.</td></tr>
+                <tr><td colspan="5">No administered vaccine records were found.</td></tr>
             <?php endif; ?>
         </tbody>
     </table>
