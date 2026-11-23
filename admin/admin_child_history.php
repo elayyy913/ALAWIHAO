@@ -394,6 +394,7 @@ $report_date = date('F j, Y g:i A');
                     <tr>
                         <th>Petsa ng Check-up</th>
                         <th>Bakunang Itinurok</th>
+                        <th>Amount Administered</th>
                         <th>Timbang / Taas</th>
                         <th>Remarks / Notes</th>
                         <th>Nagturok</th>
@@ -405,6 +406,7 @@ $report_date = date('F j, Y g:i A');
                         <tr>
                             <td><strong><?php echo !empty($rec['vaccine_date']) ? $rec['vaccine_date'] : (!empty($rec['created_at']) ? date("Y-m-d", strtotime($rec['created_at'])) : 'N/A'); ?></strong></td>
                             <td><?php echo htmlspecialchars($rec['vaccine_taken'] ?? 'Wala'); ?></td>
+                            <td><?php echo !empty($rec['vaccine_amount']) && !empty($rec['vaccine_amount_unit']) ? htmlspecialchars($rec['vaccine_amount'] . ' ' . $rec['vaccine_amount_unit'], ENT_QUOTES, 'UTF-8') : 'N/A'; ?></td>
                             <td><?php echo htmlspecialchars($rec['weight_kg'] ?? '0'); ?> kg / <?php echo htmlspecialchars($rec['height'] ?? 'N/A'); ?> cm</td>
                             <td><?php echo htmlspecialchars($rec['remarks'] ?? 'None'); ?></td>
                             <td><?php echo htmlspecialchars($rec['administered_by'] ?? 'N/A'); ?></td>
@@ -414,6 +416,7 @@ $report_date = date('F j, Y g:i A');
                         <tr>
                             <td><strong><?php echo !empty($child['created_at']) ? date("Y-m-d", strtotime($child['created_at'])) : 'N/A'; ?></strong></td>
                             <td><?php echo htmlspecialchars($child['vaccine_taken'] ?? 'Wala pang naitalang bakuna'); ?></td>
+                            <td>N/A</td>
                             <td><?php echo htmlspecialchars($child['weight_kg'] ?? $child['weight'] ?? '0'); ?> kg / <?php echo htmlspecialchars($child['height_cm'] ?? 'N/A'); ?> cm</td>
                             <td><?php echo htmlspecialchars($child['vaccination_status'] ?? 'Initial Registration'); ?></td>
                             <td><?php echo htmlspecialchars($child['administered_by'] ?? 'N/A'); ?></td>

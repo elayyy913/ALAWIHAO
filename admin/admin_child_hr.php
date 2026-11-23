@@ -33,11 +33,33 @@ $show_success_modal = false;
 $record_error = '';
 $success_message = 'Matagumpay na na-save ang health record.';
 
+$amountColumn = $conn->query("SHOW COLUMNS FROM infant_records LIKE 'vaccine_amount'");
+if (!$amountColumn) {
+    die("Unable to check vaccine amount schema: " . $conn->error);
+}
+if ($amountColumn->num_rows === 0 && !$conn->query(
+    "ALTER TABLE infant_records ADD COLUMN vaccine_amount DECIMAL(10,3) NULL AFTER vaccine_taken"
+)) {
+    die("Unable to add vaccine amount to health records: " . $conn->error);
+}
+$amountUnitColumn = $conn->query("SHOW COLUMNS FROM infant_records LIKE 'vaccine_amount_unit'");
+if (!$amountUnitColumn) {
+    die("Unable to check vaccine amount unit schema: " . $conn->error);
+}
+if ($amountUnitColumn->num_rows === 0 && !$conn->query(
+    "ALTER TABLE infant_records ADD COLUMN vaccine_amount_unit VARCHAR(10) NULL AFTER vaccine_amount"
+)) {
+    die("Unable to add vaccine amount unit to health records: " . $conn->error);
+}
+
 // Update Health Record (Isinasave na ngayon sa infant_records table)
 if (isset($_POST['update_health'])) {
     $c_id = (int) ($_POST['child_id'] ?? 0);
     $vaccine_id = (int) ($_POST['vaccine'] ?? 0);
     $quantity = (int) ($_POST['quantity'] ?? 0);
+    $vaccine_amount_input = trim($_POST['vaccine_amount'] ?? '');
+    $vaccine_amount_unit = trim($_POST['vaccine_amount_unit'] ?? '');
+    $vaccine_amount = is_numeric($vaccine_amount_input) ? (float) $vaccine_amount_input : 0;
     $dose = trim($_POST['dose'] ?? '');
     $weight = (float) ($_POST['weight'] ?? 0);
     $height = (float) ($_POST['height'] ?? 0);
@@ -47,8 +69,11 @@ if (isset($_POST['update_health'])) {
     $administered_by = trim($_POST['administered_by'] ?? '');
     $hw_id = (int) $_SESSION['user_id'];
 
-    if ($c_id < 1 || $vaccine_id < 1 || $quantity < 1 || $dose === '') {
-        $record_error = 'Pumili ng bakuna at dose, at maglagay ng quantity na hindi bababa sa 1.';
+    if ($c_id < 1 || $vaccine_id < 1 || $quantity < 1 || $dose === ''
+        || !preg_match('/\A\d{1,7}(?:\.\d{1,3})?\z/', $vaccine_amount_input)
+        || $vaccine_amount <= 0
+        || !in_array($vaccine_amount_unit, ['mg', 'mcg', 'mL', 'IU'], true)) {
+        $record_error = 'Pumili ng bakuna at dose, maglagay ng quantity na hindi bababa sa 1, at ilagay ang wastong vaccine amount at unit.';
     } elseif (!$conn->begin_transaction()) {
         $record_error = 'Hindi masimulan ang ligtas na pag-save ng health record: ' . $conn->error;
     } else {
@@ -85,12 +110,12 @@ if (isset($_POST['update_health'])) {
             $vaccine_taken = $record_vaccine_name . ' - ' . $dose;
 
             $record_stmt = $conn->prepare("INSERT INTO infant_records
-                (child_id, weight_kg, height, vaccine_taken, vaccine_date, next_checkup, remarks, administered_by, health_worker_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())");
+                (child_id, weight_kg, height, vaccine_taken, vaccine_amount, vaccine_amount_unit, vaccine_date, next_checkup, remarks, administered_by, health_worker_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())");
             if (!$record_stmt) {
                 $record_error = 'Hindi maihanda ang health record: ' . $conn->error;
             } else {
-                $record_stmt->bind_param("iddsssssi", $c_id, $weight, $height, $vaccine_taken, $v_date, $next_date, $remarks, $administered_by, $hw_id);
+                $record_stmt->bind_param("iddsdsssssi", $c_id, $weight, $height, $vaccine_taken, $vaccine_amount, $vaccine_amount_unit, $v_date, $next_date, $remarks, $administered_by, $hw_id);
                 if (!$record_stmt->execute()) {
                     $record_error = 'Hindi na-save ang health record: ' . $record_stmt->error;
                 }
@@ -112,7 +137,8 @@ if (isset($_POST['update_health'])) {
         }
 
         if ($record_error === '') {
-            $remarks_log = 'Administered to child ID ' . $c_id . ' (' . $vaccine_taken . ')';
+            $remarks_log = 'Administered to child ID ' . $c_id . ' (' . $vaccine_taken . '; '
+                . $vaccine_amount_input . ' ' . $vaccine_amount_unit . ')';
             $log_stmt = $conn->prepare("INSERT INTO vaccine_logs (vaccine_id, action_type, quantity, remarks, transaction_date, recorded_by)
                 VALUES (?, 'OUT', ?, ?, ?, ?)");
             if (!$log_stmt) {
@@ -130,7 +156,8 @@ if (isset($_POST['update_health'])) {
             if ($conn->commit()) {
                 $show_success_modal = true;
                 $remaining_stock = (int) $vaccine['available_stock'] - $quantity;
-                $success_message = $quantity . ' dose ng ' . $inventory_name . ' ang naitala at nabawas sa stock. '
+                $success_message = $quantity . ' dose ng ' . $inventory_name . ' (' . $vaccine_amount_input . ' '
+                    . $vaccine_amount_unit . ' bawat dose) ang naitala at nabawas sa stock. '
                     . $remaining_stock . ' dose ang natitira.';
             } else {
                 $record_error = 'Hindi makumpirma ang health record at stock update: ' . $conn->error;
@@ -592,6 +619,7 @@ if ($scheduleLinkSchemaReady) {
                         <th style="border: 1px solid #cbd5e0; padding: 8px;">Date</th>
                         <th style="border: 1px solid #cbd5e0; padding: 8px;">Wt (kg) / Ht (cm)</th>
                         <th style="border: 1px solid #cbd5e0; padding: 8px;">Vaccine / Dose</th>
+                        <th style="border: 1px solid #cbd5e0; padding: 8px;">Amount Administered</th>
                         <th style="border: 1px solid #cbd5e0; padding: 8px;">Next Appt</th>
                         <th style="border: 1px solid #cbd5e0; padding: 8px;">Remarks / Health Worker</th>
                     </tr>
@@ -679,9 +707,25 @@ if ($scheduleLinkSchemaReady) {
             </div>
 
             <div style="margin-bottom:12px;">
+                <label style="display:block; font-size:0.8rem; font-weight:600;">Vaccine Amount Administered</label>
+                <div style="display:flex; gap:8px;">
+                    <input type="number" name="vaccine_amount" min="0.001" max="9999999.999" step="0.001" required
+                        placeholder="Amount" style="flex:1; min-width:0; padding:8px; border-radius:5px; border:1px solid #ddd; box-sizing:border-box;">
+                    <select name="vaccine_amount_unit" required
+                        style="width:92px; padding:8px; border-radius:5px; border:1px solid #ddd; box-sizing:border-box; background:white;">
+                        <option value="">Unit</option>
+                        <option value="mg">mg</option>
+                        <option value="mcg">mcg</option>
+                        <option value="mL">mL</option>
+                        <option value="IU">IU</option>
+                    </select>
+                </div>
+                <small>Enter the amount given and select the unit shown on the vaccine/product label.</small>
+            </div>
+
+            <div style="margin-bottom:12px;">
                 <label style="display:block; font-size:0.8rem; font-weight:600;">Quantity Used (stock units)</label>
                 <input type="number" name="quantity" min="1" value="1" required style="width:100%; padding:8px; border-radius:5px; border:1px solid #ddd; box-sizing: border-box;">
-                <small>Kapag na-save ang record, awtomatikong ibabawas ito sa stock.</small>
             </div>
 
             <div style="margin-bottom:12px;">
@@ -695,7 +739,7 @@ if ($scheduleLinkSchemaReady) {
             </div>
 
             <div style="margin-bottom:12px;">
-                <label style="display:block; font-size:0.8rem; font-weight:600;">Next Check-up Schedule</label>
+                <label style="display:block; font-size:0.8rem; font-weight:600;">Next Immunization Schedule</label>
                 <input type="date" name="next_checkup" required style="width:100%; padding:8px; border-radius:5px; border:1px solid #ddd; box-sizing: border-box;">
             </div>
 
@@ -794,13 +838,14 @@ function openHistoryModal(childData, historyList) {
                 <td style="border: 1px solid #cbd5e0; padding: 8px;">${item.vaccine_date || item.created_at || '--'}</td>
                 <td style="border: 1px solid #cbd5e0; padding: 8px;">${item.weight_kg || '--'} kg / ${item.height || '--'} cm</td>
                 <td style="border: 1px solid #cbd5e0; padding: 8px; font-weight: 600; color: var(--dark-sage);">${item.vaccine_taken || 'None'}</td>
+                <td style="border: 1px solid #cbd5e0; padding: 8px;">${item.vaccine_amount && item.vaccine_amount_unit ? item.vaccine_amount + ' ' + item.vaccine_amount_unit : '--'}</td>
                 <td style="border: 1px solid #cbd5e0; padding: 8px;">${item.next_checkup || '--'}</td>
                 <td style="border: 1px solid #cbd5e0; padding: 8px; font-size: 0.75rem;">${item.remarks || '--'}<br><em style="color:#718096;">By: ${item.administered_by || 'N/A'}</em></td>
             `;
             tbody.appendChild(tr);
         });
     } else {
-        tbody.innerHTML = `<tr><td colspan="5" style="border: 1px solid #cbd5e0; text-align: center; padding: 15px; color: #718096; font-style: italic;">No check-up or vaccination history recorded yet.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="6" style="border: 1px solid #cbd5e0; text-align: center; padding: 15px; color: #718096; font-style: italic;">No check-up or vaccination history recorded yet.</td></tr>`;
     }
 }
 
