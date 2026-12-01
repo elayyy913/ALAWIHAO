@@ -1174,11 +1174,6 @@ if (check_table_exists($conn, 'schedules')) {
                     tables[1].innerHTML = data.pending_maternal_html;
                 }
 
-                const schedLists = document.querySelectorAll('.schedule-card-list');
-                if(schedLists.length >= 2) {
-                    schedLists[0].innerHTML = data.upcoming_maternal_html;
-                    schedLists[1].innerHTML = data.upcoming_infant_html;
-                }
             })
             .catch(error => console.log('Live sync paused or offline error:', error));
     }, 4000);
@@ -1189,6 +1184,6 @@ if (check_table_exists($conn, 'schedules')) {
 </script>
 
 <?php $notif_path = '../'; include '../notif_js.php'; ?>
-<script src="dashboard_schedule_live.js" defer></script>
+<script src="dashboard_schedule_live.js?v=2" defer></script>
 </body>
 </html>

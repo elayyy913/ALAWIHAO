@@ -34,6 +34,9 @@ if ($scheduleDoseColumn->num_rows === 0 && !$conn->query(
 )) {
     die("Unable to add vaccine dose to schedules: " . $conn->error);
 }
+if (!ensureRescheduleAllowedDateColumn($conn)) {
+    die("Unable to add allowed reschedule date to schedules: " . $conn->error);
+}
 
 $scheduleChangeApprovalTable = "CREATE TABLE IF NOT EXISTS schedule_change_approvals (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -43,6 +46,7 @@ $scheduleChangeApprovalTable = "CREATE TABLE IF NOT EXISTS schedule_change_appro
     category VARCHAR(50) NOT NULL,
     appointment_type VARCHAR(30) NOT NULL DEFAULT 'Check-up',
     schedule_date DATE NOT NULL,
+    reschedule_allowed_date DATE NULL,
     schedule_time TIME NOT NULL,
     service_type VARCHAR(255) NOT NULL,
     dose_number TINYINT UNSIGNED NULL,
@@ -57,6 +61,15 @@ $scheduleChangeApprovalTable = "CREATE TABLE IF NOT EXISTS schedule_change_appro
 )";
 if (!$conn->query($scheduleChangeApprovalTable)) {
     die("Unable to prepare schedule change approvals: " . $conn->error);
+}
+$approvalRescheduleDateColumn = $conn->query("SHOW COLUMNS FROM schedule_change_approvals LIKE 'reschedule_allowed_date'");
+if (!$approvalRescheduleDateColumn) {
+    die("Unable to check schedule change reschedule date schema: " . $conn->error);
+}
+if ($approvalRescheduleDateColumn->num_rows === 0 && !$conn->query(
+    "ALTER TABLE schedule_change_approvals ADD COLUMN reschedule_allowed_date DATE NULL AFTER schedule_date"
+)) {
+    die("Unable to update schedule change reschedule date schema: " . $conn->error);
 }
 $proposedStatusColumn = $conn->query("SHOW COLUMNS FROM schedule_change_approvals LIKE 'proposed_status'");
 if (!$proposedStatusColumn) {
@@ -355,7 +368,7 @@ function apply_schedule_change($conn, array $change, array $old_schedule): bool 
 
     $stmt = $conn->prepare("UPDATE schedules
         SET patient_id = ?, patient_name = ?, category = ?, appointment_type = ?, schedule_date = ?,
-            schedule_time = ?, service_type = ?, dose_number = ?, notes = ?, status = ?
+            reschedule_allowed_date = ?, schedule_time = ?, service_type = ?, dose_number = ?, notes = ?, status = ?
         WHERE id = ?");
     if (!$stmt) {
         error_log('Unable to prepare schedule update: ' . $conn->error);
@@ -363,12 +376,13 @@ function apply_schedule_change($conn, array $change, array $old_schedule): bool 
     }
     $schedule_id = (int) $change['schedule_id'];
     $stmt->bind_param(
-        "issssssissi",
+        "isssssssissi",
         $patient_id,
         $patient_name,
         $category,
         $change['appointment_type'],
         $change['schedule_date'],
+        $change['reschedule_allowed_date'],
         $change['schedule_time'],
         $change['service_type'],
         $change['dose_number'],
@@ -388,6 +402,7 @@ function apply_schedule_change($conn, array $change, array $old_schedule): bool 
         || $old_schedule['category'] !== $category
         || ($old_schedule['appointment_type'] ?? 'Check-up') !== $change['appointment_type']
         || $old_schedule['service_type'] !== $change['service_type']
+        || ($old_schedule['reschedule_allowed_date'] ?? null) !== $change['reschedule_allowed_date']
         || (int) ($old_schedule['dose_number'] ?? 0) !== (int) ($change['dose_number'] ?? 0)
         || $old_schedule['schedule_date'] !== $change['schedule_date']
         || substr((string) $old_schedule['schedule_time'], 0, 5) !== substr((string) $change['schedule_time'], 0, 5)
@@ -459,6 +474,8 @@ $schedulePatientLinkReady = $patientLinkColumn && mysqli_num_rows($patientLinkCo
 if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch'])) {
     $category = is_string($_POST['category'] ?? null) ? trim($_POST['category']) : '';
     $schedule_date = trim((string) ($_POST['schedule_date'] ?? ''));
+    $reschedule_allowed_date_input = trim((string) ($_POST['reschedule_allowed_date'] ?? ''));
+    $reschedule_allowed_date = $reschedule_allowed_date_input !== '' ? $reschedule_allowed_date_input : null;
     $schedule_time = trim((string) ($_POST['schedule_time'] ?? ''));
     $schedule_end_time = trim((string) ($_POST['schedule_end_time'] ?? ''));
     $appointment_type = is_string($_POST['appointment_type'] ?? null) ? trim($_POST['appointment_type']) : '';
@@ -486,6 +503,16 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
     $endTimeErrors = DateTime::getLastErrors();
     $validDate = $parsedDate && $parsedDate->format('Y-m-d') === $schedule_date
         && ($dateErrors === false || ($dateErrors['warning_count'] === 0 && $dateErrors['error_count'] === 0));
+    $parsedAllowedDate = $reschedule_allowed_date === null
+        ? null
+        : DateTime::createFromFormat('!Y-m-d', $reschedule_allowed_date);
+    $allowedDateErrors = $reschedule_allowed_date === null ? false : DateTime::getLastErrors();
+    $validRescheduleAllowedDate = $reschedule_allowed_date === null
+        || ($parsedAllowedDate
+            && $parsedAllowedDate->format('Y-m-d') === $reschedule_allowed_date
+            && $reschedule_allowed_date >= date('Y-m-d')
+            && ($allowedDateErrors === false
+                || ($allowedDateErrors['warning_count'] === 0 && $allowedDateErrors['error_count'] === 0)));
     $validTime = $parsedTime && $parsedTime->format('H:i') === $schedule_time
         && ($timeErrors === false || ($timeErrors['warning_count'] === 0 && $timeErrors['error_count'] === 0));
     $validEndTime = $parsedEndTime && $parsedEndTime->format('H:i') === $schedule_end_time
@@ -493,7 +520,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
     $startMinute = $validTime ? ((int) $parsedTime->format('H')) * 60 + (int) $parsedTime->format('i') : 0;
     $endMinute = $validEndTime ? ((int) $parsedEndTime->format('H')) * 60 + (int) $parsedEndTime->format('i') : 0;
 
-    if (!in_array($category, ['Child', 'Maternal'], true) || !$validDate || !$validTime || !$validEndTime
+    if (!in_array($category, ['Child', 'Maternal'], true) || !$validDate || !$validRescheduleAllowedDate
+        || !$validTime || !$validEndTime
         || $endMinute <= $startMinute
         || !$validAppointmentType || !$validServiceType || !$validDoseNumber || strlen($service_type) > 255
         || !is_array($patient_ids) || !$patient_ids) {
@@ -520,8 +548,9 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
                   AND LOWER(TRIM(status)) IN ('pending', 'approved', 'rescheduled', 'reschedule requested')
                 FOR UPDATE");
             $insertStmt = $conn->prepare("INSERT INTO schedules
-                (category, appointment_type, patient_id, patient_name, schedule_date, schedule_time, service_type, dose_number, notes, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                (category, appointment_type, patient_id, patient_name, schedule_date, reschedule_allowed_date,
+                    schedule_time, service_type, dose_number, notes, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
             $patientQuery = $category === 'Child'
                 ? "SELECT child_name AS full_name FROM children WHERE id = ? LIMIT 1"
                 : "SELECT CONCAT(client_fname, ' ', client_lname) AS full_name FROM maternal_registration WHERE id = ? LIMIT 1";
@@ -597,12 +626,13 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
                         $slotTime = sprintf('%02d:%02d:00', intdiv($slotMinute, 60), $slotMinute % 60);
                         $patient_name = $patientRow['full_name'];
                         $insertStmt->bind_param(
-                            'ssissssiss',
+                            'ssisssssiss',
                             $category,
                             $appointment_type,
                             $patient_id,
                             $patient_name,
                             $schedule_date,
+                            $reschedule_allowed_date,
                             $slotTime,
                             $service_type,
                             $dose_number,
@@ -699,7 +729,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['review_schedule_chang
                 } else {
                     $schedule_id = (int) $approval['schedule_id'];
                     $old_stmt = $conn->prepare("SELECT patient_id, patient_name, category, appointment_type, service_type, dose_number,
-                            schedule_date, schedule_time, notes, status
+                            schedule_date, reschedule_allowed_date, schedule_time, notes, status
                         FROM schedules WHERE id = ? FOR UPDATE");
                     if (!$old_stmt) {
                         $conn->rollback();
@@ -796,6 +826,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['update_schedule'])) {
     $category = trim((string) ($_POST['category'] ?? ''));
     $patient_name = trim((string) ($_POST['patient_name'] ?? ''));
     $schedule_date = trim((string) ($_POST['schedule_date'] ?? ''));
+    $reschedule_allowed_date_input = trim((string) ($_POST['reschedule_allowed_date'] ?? ''));
+    $reschedule_allowed_date = $reschedule_allowed_date_input !== '' ? $reschedule_allowed_date_input : null;
     $schedule_time = trim((string) ($_POST['schedule_time'] ?? ''));
     $appointment_type = trim((string) ($_POST['appointment_type'] ?? ''));
     $service_type = trim((string) ($_POST['service_type'] ?? ''));
@@ -806,6 +838,13 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['update_schedule'])) {
     $csrf_valid = hash_equals($scheduleChangeCsrfToken, (string) ($_POST['schedule_change_csrf'] ?? ''));
     $valid_date = DateTime::createFromFormat('!Y-m-d', $schedule_date);
     $valid_date = $valid_date && $valid_date->format('Y-m-d') === $schedule_date;
+    $valid_reschedule_date = $reschedule_allowed_date === null
+        ? true
+        : DateTime::createFromFormat('!Y-m-d', $reschedule_allowed_date);
+    $valid_reschedule_date = $valid_reschedule_date === true
+        || ($valid_reschedule_date
+            && $valid_reschedule_date->format('Y-m-d') === $reschedule_allowed_date
+            && $reschedule_allowed_date >= date('Y-m-d'));
     $valid_time_minute = DateTime::createFromFormat('!H:i', $schedule_time);
     $valid_time_second = DateTime::createFromFormat('!H:i:s', $schedule_time);
     $valid_time = ($valid_time_minute && $valid_time_minute->format('H:i') === $schedule_time)
@@ -817,7 +856,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['update_schedule'])) {
 
     if (!$csrf_valid || !$id || !in_array($category, ['Child', 'Maternal'], true)
         || !in_array($appointment_type, ['Immunization', 'Check-up'], true)
-        || $patient_name === '' || $service_type === '' || !$valid_date || !$valid_time || !$validDoseNumber
+        || $patient_name === '' || $service_type === '' || !$valid_date || !$valid_reschedule_date
+        || !$valid_time || !$validDoseNumber
         || !in_array($status, ['Pending', 'Completed', 'Cancelled', 'Reschedule Requested'], true)) {
         http_response_code($csrf_valid ? 400 : 403);
         $message = "Invalid schedule details. Please refresh the page and try again.";
@@ -828,6 +868,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['update_schedule'])) {
             'category' => $category,
             'appointment_type' => $appointment_type,
             'schedule_date' => $schedule_date,
+            'reschedule_allowed_date' => $reschedule_allowed_date,
             'schedule_time' => $schedule_time,
             'service_type' => $service_type,
             'dose_number' => $dose_number,
@@ -836,7 +877,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['update_schedule'])) {
         ];
         $conn->begin_transaction();
         $old_stmt = $conn->prepare("SELECT patient_id, patient_name, category, appointment_type, service_type, dose_number,
-                schedule_date, schedule_time, notes, status
+                schedule_date, reschedule_allowed_date, schedule_time, notes, status
             FROM schedules WHERE id = ? FOR UPDATE");
         if (!$old_stmt) {
             $conn->rollback();
@@ -875,21 +916,22 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['update_schedule'])) {
                             $pending_stmt->close();
                             $request_stmt = $conn->prepare("INSERT INTO schedule_change_approvals
                                 (schedule_id, requested_by, patient_name, category, appointment_type, schedule_date,
-                                    schedule_time, service_type, dose_number, notes, proposed_status)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                                    reschedule_allowed_date, schedule_time, service_type, dose_number, notes, proposed_status)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
                             if (!$request_stmt) {
                                 $conn->rollback();
                                 $message = "Unable to submit the schedule change for approval: " . $conn->error;
                             } else {
                                 $requester_id = (int) $_SESSION['user_id'];
                                 $request_stmt->bind_param(
-                                    "iissssssiss",
+                                    "iisssssssiss",
                                     $id,
                                     $requester_id,
                                     $patient_name,
                                     $category,
                                     $appointment_type,
                                     $schedule_date,
+                                    $reschedule_allowed_date,
                                     $schedule_time,
                                     $service_type,
                                     $dose_number,
@@ -1302,8 +1344,33 @@ if (($_SESSION['role'] ?? '') === 'Super Admin') {
     }
 }
 
-$result_infants = $conn->query("SELECT id, child_name AS full_name, 'Child' AS category FROM children ORDER BY child_name ASC");
-$result_maternal_patients = $conn->query("SELECT id, CONCAT(client_fname, ' ', client_lname) AS full_name, 'Maternal' AS category FROM maternal_registration ORDER BY client_lname ASC");
+$result_infants = $conn->query("SELECT c.id, c.child_name AS full_name,
+        COALESCE(NULLIF(TRIM(c.mother_name), ''), NULLIF(TRIM(c.father_name), '')) AS guardian_name,
+        'Child' AS category
+    FROM children c
+    WHERE c.user_id IS NULL
+       OR c.id = (
+            SELECT MAX(c2.id)
+            FROM children c2
+            WHERE c2.user_id = c.user_id
+              AND LOWER(TRIM(c2.child_name)) = LOWER(TRIM(c.child_name))
+       )
+    ORDER BY c.child_name ASC");
+$result_maternal_patients = $conn->query("SELECT m.id,
+        TRIM(CONCAT(COALESCE(m.client_fname, ''), ' ', COALESCE(m.client_lname, ''))) AS full_name,
+        TIMESTAMPDIFF(YEAR, m.dob, CURDATE()) AS age_years,
+        NULLIF(TRIM(m.barangay), '') AS barangay,
+        'Maternal' AS category
+    FROM maternal_registration m
+    WHERE m.user_id IS NULL
+       OR m.id = (
+            SELECT MAX(m2.id)
+            FROM maternal_registration m2
+            WHERE m2.user_id = m.user_id
+              AND LOWER(TRIM(CONCAT(COALESCE(m2.client_fname, ''), ' ', COALESCE(m2.client_lname, ''))))
+                  = LOWER(TRIM(CONCAT(COALESCE(m.client_fname, ''), ' ', COALESCE(m.client_lname, ''))))
+       )
+    ORDER BY m.client_lname ASC, m.client_fname ASC");
 
 function isImmunizationService($service_type, $appointment_type = '') {
     if (in_array($appointment_type, ['Immunization', 'Check-up'], true)) {
@@ -1376,7 +1443,8 @@ function renderScheduleSection($title, $category, $schedules) {
                                                '<?= htmlspecialchars($row['status'] ?? '', ENT_QUOTES) ?>',
                                                '<?= htmlspecialchars($row['notes'] ?? '', ENT_QUOTES) ?>',
                                                '<?= htmlspecialchars($row['appointment_type'] ?? 'Check-up', ENT_QUOTES) ?>',
-                                               '<?= (int) ($row['dose_number'] ?? 0) ?>'
+                                               '<?= (int) ($row['dose_number'] ?? 0) ?>',
+                                               '<?= htmlspecialchars($row['reschedule_allowed_date'] ?? '', ENT_QUOTES) ?>'
                                            )">Edit</a>
                                         <span>|</span>
                                         <form method="POST" data-delete-form style="margin:0;">
@@ -1979,7 +2047,8 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
                                                '<?= $row['status'] ?>',
                                                '<?= htmlspecialchars($row['notes'] ?? '', ENT_QUOTES) ?>',
                                                '<?= htmlspecialchars($row['appointment_type'] ?? 'Check-up', ENT_QUOTES) ?>',
-                                               '<?= (int) ($row['dose_number'] ?? 0) ?>'
+                                               '<?= (int) ($row['dose_number'] ?? 0) ?>',
+                                               '<?= htmlspecialchars($row['reschedule_allowed_date'] ?? '', ENT_QUOTES) ?>'
                                            )">Edit</a>
                                         <span>|</span>
                                         <form method="POST" data-delete-form style="margin:0;">
@@ -2095,6 +2164,10 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
                 <input type="date" name="schedule_date" value="<?= date('Y-m-d') ?>" required>
             </div>
             <div class="form-group">
+                <label>User Reschedule Date (Optional)</label>
+                <input type="date" name="reschedule_allowed_date" min="<?= date('Y-m-d') ?>">
+            </div>
+            <div class="form-group">
                 <label>Schedule Time</label>
                 <input type="time" name="schedule_time" value="08:00" required>
             </div>
@@ -2150,7 +2223,10 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
                         <?php while($p = $result_infants->fetch_assoc()): ?>
                             <div class="patient-checkbox-item patient-item-row" data-category="Child">
                                 <input type="checkbox" name="patient_ids[]" value="<?= $p['id'] ?>" id="pat_child_<?= $p['id'] ?>">
-                                <label for="pat_child_<?= $p['id'] ?>" style="display:inline; margin:0; text-transform:none; cursor:pointer;"><?= htmlspecialchars($p['full_name']) ?> <small style="color:#666;">(Child)</small></label>
+                                <label for="pat_child_<?= $p['id'] ?>" style="display:inline; margin:0; text-transform:none; cursor:pointer;">
+                                    <?= htmlspecialchars($p['full_name'] ?? 'Unnamed Child', ENT_QUOTES, 'UTF-8') ?>
+                                    <small style="color:#666;">(Guardian: <?= !empty($p['guardian_name']) ? htmlspecialchars($p['guardian_name'], ENT_QUOTES, 'UTF-8') : 'N/A' ?>)</small>
+                                </label>
                             </div>
                         <?php endwhile; ?>
                     <?php endif; ?>
@@ -2159,7 +2235,14 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
                         <?php while($p = $result_maternal_patients->fetch_assoc()): ?>
                             <div class="patient-checkbox-item patient-item-row" data-category="Maternal" style="display:none;">
                                 <input type="checkbox" name="patient_ids[]" value="<?= $p['id'] ?>" id="pat_mat_<?= $p['id'] ?>">
-                                <label for="pat_mat_<?= $p['id'] ?>" style="display:inline; margin:0; text-transform:none; cursor:pointer;"><?= htmlspecialchars($p['full_name'] ?? 'Unnamed Mother') ?> <small style="color:#666;">(Maternal)</small></label>
+                                <label for="pat_mat_<?= $p['id'] ?>" style="display:inline; margin:0; text-transform:none; cursor:pointer;">
+                                    <?= htmlspecialchars($p['full_name'] ?? 'Unnamed Mother', ENT_QUOTES, 'UTF-8') ?>
+                                    <small style="color:#666;">
+                                        (<?= $p['age_years'] !== null ? (int) $p['age_years'] . ' yrs' : 'Age N/A' ?>
+                                        · <?= !empty($p['barangay']) ? 'Brgy. ' . htmlspecialchars($p['barangay'], ENT_QUOTES, 'UTF-8') : 'Barangay N/A' ?>
+                                        · ID: <?= (int) $p['id'] ?>)
+                                    </small>
+                                </label>
                             </div>
                         <?php endwhile; ?>
                     <?php endif; ?>
@@ -2219,6 +2302,11 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
             <div class="form-group">
                 <label>Schedule Date</label>
                 <input type="date" name="schedule_date" id="edit_schedule_date" required>
+            </div>
+            <div class="form-group">
+                <label>User Reschedule Date (Optional)</label>
+                <input type="date" name="reschedule_allowed_date" id="edit_reschedule_allowed_date" min="<?= date('Y-m-d') ?>">
+                <small></small>
             </div>
             <div class="form-group">
                 <label>Schedule Time</label>
@@ -2468,7 +2556,7 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
         }
     });
 
-    function openEditModal(id, patientName, category, serviceType, scheduleDate, scheduleTime, status, notes, appointmentType, doseNumber) {
+    function openEditModal(id, patientName, category, serviceType, scheduleDate, scheduleTime, status, notes, appointmentType, doseNumber, rescheduleAllowedDate) {
         document.getElementById('edit_schedule_id').value = id;
         document.getElementById('edit_patient_name').value = patientName;
         document.getElementById('edit_category').value = category;
@@ -2477,6 +2565,7 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
         document.getElementById('edit_dose_number').value = doseNumber && Number(doseNumber) > 0 ? doseNumber : '';
         updateEditDoseOptions();
         document.getElementById('edit_schedule_date').value = scheduleDate;
+        document.getElementById('edit_reschedule_allowed_date').value = rescheduleAllowedDate || '';
         document.getElementById('edit_schedule_time').value = scheduleTime;
         document.getElementById('edit_status').value = status;
         document.getElementById('edit_notes').value = notes;
