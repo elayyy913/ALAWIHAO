@@ -151,6 +151,14 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['request_reschedule']))
     $schedule_stmt = $conn->prepare("SELECT s.status, s.schedule_date, s.schedule_time,
             EXISTS (
                 SELECT 1
+                FROM schedule_reschedule_requests previous_request
+                WHERE previous_request.schedule_id = s.id
+                  AND previous_request.requested_date = ?
+                  AND TIME_FORMAT(previous_request.requested_time, '%H:%i')
+                      = COALESCE(NULLIF(?, ''), TIME_FORMAT(s.schedule_time, '%H:%i'))
+            ) AS has_duplicate_reschedule,
+            EXISTS (
+                SELECT 1
                 FROM schedule_reschedule_requests pending_request
                 WHERE pending_request.schedule_id = s.id
                   AND LOWER(pending_request.status) = 'pending'
@@ -186,7 +194,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['request_reschedule']))
         $conn->rollback();
         $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Nabigo ang pag-request: " . htmlspecialchars($conn->error) . "</div>";
     } else {
-        $schedule_stmt->bind_param("iii", $schedule_id, $user_id, $user_id);
+        $schedule_stmt->bind_param("ssiii", $new_date, $new_time, $schedule_id, $user_id, $user_id);
         if (!$schedule_stmt->execute()) {
             $schedule_error = $schedule_stmt->error;
             $schedule_stmt->close();
@@ -208,6 +216,9 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['request_reschedule']))
                 && $new_time === substr((string) $schedule['schedule_time'], 0, 5)) {
                 $conn->rollback();
                 $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Pareho ang napiling petsa at oras sa kasalukuyang appointment. Pumili ng bagong iskedyul.</div>";
+            } elseif ((int) $schedule['has_duplicate_reschedule'] === 1) {
+                $conn->rollback();
+                $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Na-request mo na dati ang parehong petsa at oras para sa appointment na ito. Pumili ng ibang iskedyul.</div>";
             } else {
                 $update_query = "UPDATE schedules
                     SET status = 'Reschedule Requested',
@@ -748,6 +759,10 @@ foreach ($schedule_categories as $category => $label) {
                     <?php if ($category_schedules): ?>
                         <?php foreach($category_schedules as $row): ?>
                         <?php
+                            $request_pending = (int) ($row['has_pending_reschedule'] ?? 0) === 1;
+                            $display_schedule_date = $request_pending && !empty($row['latest_pending_reschedule_date'])
+                                ? $row['latest_pending_reschedule_date']
+                                : $row['schedule_date'];
                             $worker_note_text = '';
                             if (preg_match('/\|\s*Worker note:\s*(.+?)(?=\s*\||$)/i', $row['notes'] ?? '', $wn_match)) {
                                 $worker_note_text = trim($wn_match[1]);
@@ -764,8 +779,8 @@ foreach ($schedule_categories as $category => $label) {
                         <div class="sched-card-main">
                         <div class="sched-left">
                             <div class="date-badge">
-                                <span style="font-size: 0.68rem; color: #788276; text-transform: uppercase; font-weight: 700;"><?= date('M', strtotime($row['schedule_date'])) ?></span><br>
-                                <b style="font-size: 1.3rem; color: var(--green); line-height:1.2;"><?= date('d', strtotime($row['schedule_date'])) ?></b>
+                                <span style="font-size: 0.68rem; color: #788276; text-transform: uppercase; font-weight: 700;"><?= date('M', strtotime($display_schedule_date)) ?></span><br>
+                                <b style="font-size: 1.3rem; color: var(--green); line-height:1.2;"><?= date('d', strtotime($display_schedule_date)) ?></b>
                             </div>
                             <div class="sched-details">
                                 <h3 class="sched-patient-name"><?= htmlspecialchars($row['patient_name'], ENT_QUOTES, 'UTF-8') ?></h3>
@@ -781,6 +796,11 @@ foreach ($schedule_categories as $category => $label) {
                                 <small class="schedule-time"><i class="fa fa-clock" aria-hidden="true"></i>
                                     <?= !empty($row['schedule_time']) ? date('h:i A', strtotime($row['schedule_time'])) : 'Time to be confirmed' ?>
                                 </small>
+                                <?php if ($request_pending): ?>
+                                    <small style="display:block; color:#b7791f; margin-top:4px;">
+                                        Requested date: <?= date('F j, Y', strtotime($display_schedule_date)) ?> (awaiting approval)
+                                    </small>
+                                <?php endif; ?>
                             </div>
                         </div>
                         
@@ -788,7 +808,6 @@ foreach ($schedule_categories as $category => $label) {
                             <?php 
                                 $display_status = strtoupper($row['display_status'] ?? $row['status'] ?? 'Pending');
                                 $status_class = $row['display_status_class'] ?? str_replace(' ', '-', strtolower(trim($row['status'] ?? 'pending')));
-                                $request_pending = (int) ($row['has_pending_reschedule'] ?? 0) === 1;
                                 $reschedule_approved = $row['display_status'] === 'Reschedule Approved';
                             ?>
                             <div class="status-pill <?= $status_class ?>"><?= $display_status ?></div>

@@ -81,6 +81,19 @@ if (!function_exists('ensureRescheduleRequestsTable')) {
     }
 }
 
+if (!function_exists('ensureRescheduleAllowedDateColumn')) {
+    function ensureRescheduleAllowedDateColumn($conn) {
+        $column = $conn->query("SHOW COLUMNS FROM schedules LIKE 'reschedule_allowed_date'");
+        if (!$column) {
+            return false;
+        }
+        if ($column->num_rows > 0) {
+            return true;
+        }
+        return $conn->query("ALTER TABLE schedules ADD COLUMN reschedule_allowed_date DATE NULL AFTER schedule_date");
+    }
+}
+
 if (!function_exists('logActivity')) {
     function logActivity($conn, $userName, $role, $actionDesc, $userId = null) {
         if (!$conn) {
