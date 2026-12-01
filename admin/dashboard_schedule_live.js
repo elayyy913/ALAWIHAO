@@ -92,7 +92,12 @@
         header.className = variant === 'admin' ? 'schedule-meta' : 'sched-header-row';
         const date = document.createElement('strong');
         date.className = variant === 'admin' ? 'schedule-date' : 'sched-date';
-        setText(date, formatDate(schedule.schedule_date, schedule.schedule_time));
+        const displayDate = variant === 'super'
+            ? (isMaternal
+                ? schedule.schedule_date
+                : schedule.schedule_date + (schedule.schedule_time ? ' (' + schedule.schedule_time + ')' : ''))
+            : formatDate(schedule.schedule_date, schedule.schedule_time);
+        setText(date, displayDate);
         header.appendChild(date);
 
         if (variant === 'admin') {
@@ -123,7 +128,8 @@
         const service = document.createElement('span');
         service.className = variant === 'admin' ? '' : 'sched-type';
         if (variant === 'admin') service.style.fontSize = '0.8rem';
-        setText(service, (isMaternal ? 'Service: ' : 'Vaccine: ') + (schedule.service_type || (isMaternal ? 'Check-up' : 'General Vaccine')));
+        const serviceLabel = variant === 'super' && isMaternal ? 'Type: ' : (isMaternal ? 'Service: ' : 'Vaccine: ');
+        setText(service, serviceLabel + (schedule.service_type || (isMaternal ? 'Check-up' : 'General Vaccine')));
         card.appendChild(service);
         card.appendChild(createActionForm(schedule, category, variant));
         return card;

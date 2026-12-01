@@ -135,15 +135,17 @@ if (check_table_exists($conn, 'schedules')) {
             $serviceType = $sched['service_type'] ?? 'N/A';
             $schedDate = $sched['schedule_date'] ?? date('Y-m-d');
             $schedId = $sched['id'] ?? '';
+            $schedStatus = $sched['status'] ?? 'Pending';
+            $statusClass = strtolower(str_replace(' ', '-', $schedStatus));
 
             $upcoming_maternal_html .= '
             <div class="schedule-item maternal-border">
                 <div class="sched-header-row">
-                    <span class="sched-date">' . htmlspecialchars($schedDate) . '</span>
-                    <span class="status-badge">Pending</span>
+                    <span class="sched-date">' . htmlspecialchars($schedDate, ENT_QUOTES, 'UTF-8') . '</span>
+                    <span class="status-badge ' . htmlspecialchars($statusClass, ENT_QUOTES, 'UTF-8') . '">' . htmlspecialchars($schedStatus, ENT_QUOTES, 'UTF-8') . '</span>
                 </div>
-                <div class="sched-patient-name">' . htmlspecialchars($patientName) . '</div>
-                <div class="sched-type">Type: ' . htmlspecialchars($serviceType) . '</div>
+                <div class="sched-patient-name">' . htmlspecialchars($patientName, ENT_QUOTES, 'UTF-8') . '</div>
+                <div class="sched-type">Type: ' . htmlspecialchars($serviceType, ENT_QUOTES, 'UTF-8') . '</div>
                 
                 <form method="POST" action="process_verification.php" class="sched-actions">
                     <input type="hidden" name="schedule_id" value="' . $schedId . '">
@@ -175,14 +177,17 @@ if (check_table_exists($conn, 'schedules')) {
             $vaccineType = $sched['vaccine_type'] ?? 'N/A';
             $schedDateFull = ($sched['schedule_date'] ?? date('Y-m-d')) . (!empty($sched['schedule_time']) ? ' (' . $sched['schedule_time'] . ')' : '');
             $schedId = $sched['id'] ?? '';
+            $schedStatus = $sched['status'] ?? 'Pending';
+            $statusClass = strtolower(str_replace(' ', '-', $schedStatus));
 
             $upcoming_infant_html .= '
             <div class="schedule-item infant-border">
                 <div class="sched-header-row">
-                    <span class="sched-date">' . htmlspecialchars($schedDateFull) . '</span>
+                    <span class="sched-date">' . htmlspecialchars($schedDateFull, ENT_QUOTES, 'UTF-8') . '</span>
+                    <span class="status-badge ' . htmlspecialchars($statusClass, ENT_QUOTES, 'UTF-8') . '">' . htmlspecialchars($schedStatus, ENT_QUOTES, 'UTF-8') . '</span>
                 </div>
-                <div class="sched-patient-name">' . htmlspecialchars($infantName) . '</div>
-                <div class="sched-type">Vaccine: ' . htmlspecialchars($vaccineType) . '</div>
+                <div class="sched-patient-name">' . htmlspecialchars($infantName, ENT_QUOTES, 'UTF-8') . '</div>
+                <div class="sched-type">Vaccine: ' . htmlspecialchars($vaccineType, ENT_QUOTES, 'UTF-8') . '</div>
                 
                 <form method="POST" action="process_verification.php" class="sched-actions">
                     <input type="hidden" name="schedule_id" value="' . $schedId . '">

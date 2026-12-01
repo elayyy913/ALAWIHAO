@@ -829,12 +829,13 @@ if (!$recordNotice && isset($_GET['success'])) {
 
                     <div class="section-box">
                         <label style="margin-bottom: 8px;">Pinag-usapan / Serbisyong binigay (1st Tri):</label>
-                        <div class="checkbox-group">
-                            <label class="checkbox-label"><input type="checkbox" name="srv_alcohol_tobacco" value="1"> Pag-iwas sa alcohol, tabacco, at illegal na droga</label>
-                            <label class="checkbox-label"><input type="checkbox" name="srv_diet" value="1"> Pagpapayo tungkol sa tamang pagkain</label>
-                            <label class="checkbox-label"><input type="checkbox" name="srv_safesex" value="1"> Pagpapayo sa safe sex</label>
-                            <label class="checkbox-label"><input type="checkbox" name="srv_mosquito_net" value="1"> Paggamit ng mga insecticide-treated na kulambo</label>
-                            <label class="checkbox-label"><input type="checkbox" name="srv_birthplan" value="1"> Birthplan</label>
+                        <div class="checkbox-group service-checkbox-group">
+                            <label class="checkbox-label"><input type="checkbox" class="service-select-all"> Select All</label>
+                            <label class="checkbox-label"><input type="checkbox" class="service-option" name="srv_alcohol_tobacco" value="1"> Pag-iwas sa alcohol, tabacco, at illegal na droga</label>
+                            <label class="checkbox-label"><input type="checkbox" class="service-option" name="srv_diet" value="1"> Pagpapayo tungkol sa tamang pagkain</label>
+                            <label class="checkbox-label"><input type="checkbox" class="service-option" name="srv_safesex" value="1"> Pagpapayo sa safe sex</label>
+                            <label class="checkbox-label"><input type="checkbox" class="service-option" name="srv_mosquito_net" value="1"> Paggamit ng mga insecticide-treated na kulambo</label>
+                            <label class="checkbox-label"><input type="checkbox" class="service-option" name="srv_birthplan" value="1"> Birthplan</label>
                         </div>
                     </div>
                 </div>
@@ -891,8 +892,9 @@ if (!$recordNotice && isset($_GET['success'])) {
 
                     <div class="section-box">
                         <label style="margin-bottom: 8px;">Pinag-usapan / Serbisyong binigay (2nd Tri):</label>
-                        <div class="checkbox-group">
-                            <label class="checkbox-label"><input type="checkbox" name="srv_previous_discussion_tri2" value="1"> Review of previous discussion</label>
+                        <div class="checkbox-group service-checkbox-group">
+                            <label class="checkbox-label"><input type="checkbox" class="service-select-all"> Select All</label>
+                            <label class="checkbox-label"><input type="checkbox" class="service-option" name="srv_previous_discussion_tri2" value="1"> Review of previous discussion</label>
                         </div>
                     </div>
                 </div>
@@ -934,11 +936,12 @@ if (!$recordNotice && isset($_GET['success'])) {
 
                     <div class="section-box">
                         <label style="margin-bottom: 8px;">Pinag-usapan / Serbisyong binigay (3rd Tri):</label>
-                        <div class="checkbox-group">
-                            <label class="checkbox-label"><input type="checkbox" name="srv_previous_discussion_tri3" value="1"> Review of previous discussion</label>
-                            <label class="checkbox-label"><input type="checkbox" name="srv_postpartum" value="1"> Pagpapayo sa postpartum at postnatal care</label>
-                            <label class="checkbox-label"><input type="checkbox" name="srv_spacing" value="1"> Pagpapayo sa pag agwat ng anak</label>
-                            <label class="checkbox-label"><input type="checkbox" name="srv_tetanus_followup" value="1"> Pag follow up ng tetanus-containing vaccine</label>
+                        <div class="checkbox-group service-checkbox-group">
+                            <label class="checkbox-label"><input type="checkbox" class="service-select-all"> Select All</label>
+                            <label class="checkbox-label"><input type="checkbox" class="service-option" name="srv_previous_discussion_tri3" value="1"> Review of previous discussion</label>
+                            <label class="checkbox-label"><input type="checkbox" class="service-option" name="srv_postpartum" value="1"> Pagpapayo sa postpartum at postnatal care</label>
+                            <label class="checkbox-label"><input type="checkbox" class="service-option" name="srv_spacing" value="1"> Pagpapayo sa pag agwat ng anak</label>
+                            <label class="checkbox-label"><input type="checkbox" class="service-option" name="srv_tetanus_followup" value="1"> Pag follow up ng tetanus-containing vaccine</label>
                         </div>
                     </div>
                 </div>
@@ -1123,6 +1126,29 @@ if (!$recordNotice && isset($_GET['success'])) {
 
     document.getElementById('maternalHistoryModal').addEventListener('click', event => {
         if (event.target.id === 'maternalHistoryModal') closeMaternalHistoryModal();
+    });
+
+    const maternalRecordForm = document.getElementById('maternalRecordForm');
+    const serviceCheckboxGroups = document.querySelectorAll('.service-checkbox-group');
+
+    serviceCheckboxGroups.forEach(group => {
+        const selectAll = group.querySelector('.service-select-all');
+        const serviceOptions = Array.from(group.querySelectorAll('.service-option'));
+        const syncSelectAll = () => {
+            const selectedCount = serviceOptions.filter(option => option.checked).length;
+            selectAll.checked = selectedCount === serviceOptions.length;
+            selectAll.indeterminate = selectedCount > 0 && selectedCount < serviceOptions.length;
+        };
+
+        selectAll.addEventListener('change', () => {
+            serviceOptions.forEach(option => {
+                option.checked = selectAll.checked;
+            });
+            selectAll.indeterminate = false;
+        });
+
+        serviceOptions.forEach(option => option.addEventListener('change', syncSelectAll));
+        maternalRecordForm.addEventListener('reset', () => window.setTimeout(syncSelectAll, 0));
     });
 
     function setTrimester(trimesterNum) {
