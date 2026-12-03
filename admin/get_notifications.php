@@ -13,6 +13,13 @@ $user_id = (int) $_SESSION['user_id'];
 $role    = $_SESSION['role'] ?? 'User';
 
 if ($role === 'Admin' || $role === 'Super Admin') {
+    require_once __DIR__ . '/../vaccine_alert_notifications.php';
+    if (!refreshVaccineAlertNotifications($conn)) {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => 'Unable to check vaccine alerts']);
+        exit();
+    }
+
     $stmt = $conn->prepare("
         SELECT id, schedule_id, title, message, type, is_read, created_at
         FROM notifications

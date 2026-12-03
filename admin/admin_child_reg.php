@@ -437,10 +437,10 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                         </div>
                         <div class="phone-number-group">
                             <label>Phone number</label>
-                            <input id="contactInput" class="phone-input" type="tel" name="contact" inputmode="numeric" maxlength="11" pattern="^09\d{9}$" placeholder="09123456789" title="Enter a valid Philippine mobile number" required>
+                            <input id="contactInput" class="phone-input" type="tel" name="contact" inputmode="numeric" maxlength="11" pattern="^9\d{9}$" placeholder="9123456789" title="Enter the 10-digit number after +63" required>
                         </div>
                     </div>
-                    <small class="field-hint" id="contactHint">Philippine format: 09XXXXXXXXX</small>
+                    <small class="field-hint" id="contactHint">Enter 10 digits after +63 (e.g. 9123456789)</small>
                 </div>
             </div>
 
@@ -464,7 +464,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         const contactHint   = document.getElementById('contactHint');
 
         const countryRules = {
-            PH: { maxLength: 11, pattern: /^09\d{9}$/, hint: 'Philippine format: 09XXXXXXXXX', placeholder: '09123456789' },
+            PH: { maxLength: 10, pattern: /^9\d{9}$/, hint: 'Enter 10 digits after +63 (e.g. 9123456789)', placeholder: '9123456789' },
             US: { maxLength: 10, pattern: /^\d{10}$/, hint: 'US format: 10-digit number', placeholder: '5551234567' },
             UK: { maxLength: 11, pattern: /^\d{10,11}$/, hint: 'UK format: 10-11 digit number', placeholder: '07911123456' },
             AU: { maxLength: 9,  pattern: /^\d{9}$/,  hint: 'AU format: 9-digit number', placeholder: '412345678' },
@@ -472,18 +472,24 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
 
         function applyCountryRules() {
             const rule = countryRules[countrySelect.value] || countryRules.PH;
-            contactInput.maxLength   = rule.maxLength;
+            contactInput.maxLength = rule.maxLength + (countrySelect.value === 'PH' ? 1 : 0);
             contactInput.placeholder = rule.placeholder;
             contactInput.setAttribute('pattern', rule.pattern.source);
             contactInput.setAttribute('title', 'Enter a valid phone number.');
             contactHint.textContent  = rule.hint;
-            contactInput.value = contactInput.value.replace(/\D/g, '').slice(0, rule.maxLength);
+            let digits = contactInput.value.replace(/\D/g, '');
+            if (countrySelect.value === 'PH' && digits.startsWith('63') && digits.length === 12) digits = digits.slice(2);
+            if (countrySelect.value === 'PH' && digits.startsWith('0') && digits.length === 11) digits = digits.slice(1);
+            contactInput.value = digits.slice(0, rule.maxLength);
         }
 
         countrySelect.addEventListener('change', applyCountryRules);
         contactInput.addEventListener('input', function () {
             const rule = countryRules[countrySelect.value] || countryRules.PH;
-            this.value = this.value.replace(/\D/g, '').slice(0, rule.maxLength);
+            let digits = this.value.replace(/\D/g, '');
+            if (countrySelect.value === 'PH' && digits.startsWith('63') && digits.length === 12) digits = digits.slice(2);
+            if (countrySelect.value === 'PH' && digits.startsWith('0') && digits.length > 1) digits = digits.slice(1);
+            this.value = digits.slice(0, rule.maxLength);
         });
         contactInput.addEventListener('blur', function () {
             const rule = countryRules[countrySelect.value] || countryRules.PH;

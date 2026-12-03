@@ -450,7 +450,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_vaccine'])) {
 // Update vaccine details, current stock, and selected batch tracking fields.
 if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['update_vaccine'])) {
     $id = (int) ($_POST['vaccine_id'] ?? 0);
-    $batch_id = filter_var($_POST['batch_id'] ?? 0, FILTER_VALIDATE_INT);
+    $batch_id_input = trim((string) ($_POST['batch_id'] ?? '0'));
+    $batch_id = $batch_id_input === '' ? 0 : filter_var($batch_id_input, FILTER_VALIDATE_INT);
     $vaccine_name = trim($_POST['vaccine_name'] ?? '');
     $description = trim($_POST['description'] ?? '');
     $category = trim($_POST['category'] ?? '');
@@ -971,7 +972,7 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Vaccine Inventory | Alawihao Health</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <?php $notif_path = '../'; include '../notif_assets.php'; ?>
     <!-- Include Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
@@ -1135,6 +1136,19 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
         }
         button.expired-vaccine-card .value { color: var(--danger-red); }
         button.expired-vaccine-card.is-empty .value { color: var(--sage-green); }
+        .low-stock-card {
+            cursor: pointer;
+            transition: border-color .15s ease, box-shadow .15s ease;
+        }
+        .low-stock-card:hover,
+        .low-stock-card:focus-visible {
+            border-color: var(--danger-red);
+            box-shadow: 0 4px 14px rgba(34, 48, 28, .12);
+        }
+        .low-stock-card:focus-visible {
+            outline: 2px solid var(--danger-red);
+            outline-offset: 2px;
+        }
 
         .low-stock-heading {
             display: flex;
@@ -1549,6 +1563,7 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
                 <p class="page-subtitle">Monitor available stock, replenishment, and vaccine usage.</p>
             </div>
             <div class="action-btns">
+                <?php include '../notif_bell.php'; ?>
                 <a class="btn-report" href="?print_inventory=1" target="_blank" rel="noopener">
                     <i class="fa-solid fa-print" aria-hidden="true"></i> Print Inventory
                 </a>
@@ -1582,7 +1597,10 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
                     <h3>Used This Month</h3>
                     <p class="value" style="color: #666;"><?= $total_out_month ?></p>
                 </div>
-                <div class="card alert-card<?= $vaccine_item_count === 0 ? ' is-empty' : '' ?>">
+                <div class="card alert-card low-stock-card<?= $vaccine_item_count === 0 ? ' is-empty' : '' ?>"
+                     role="button" tabindex="0" onclick="openLowStockModal()"
+                     onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openLowStockModal(); }"
+                     aria-haspopup="dialog" aria-controls="lowStockModal">
                     <h3 class="low-stock-heading">
                         <?php if ($vaccine_item_count > 0): ?><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i><?php endif; ?>
                         <?= $vaccine_item_count === 0 ? 'Inventory Status' : 'Low Stock Alert' ?>
@@ -1593,7 +1611,7 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
                     <?php elseif ($vaccine_item_count === 0): ?>
                         <p class="inventory-state is-empty">No vaccines are registered in inventory yet. Add a vaccine to start tracking stock.</p>
                     <?php elseif ($low_stock_count > 0): ?>
-                        <p class="inventory-state">10 doses or fewer — check these vaccines:</p>
+                        <p class="inventory-state">10 doses or fewer — click to review these vaccines:</p>
                         <ul class="low-stock-list" aria-label="Vaccines with 10 or fewer doses remaining">
                             <?php foreach ($low_stock_items as $low_stock): ?>
                                 <li>
@@ -1631,6 +1649,50 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
                             <button class="btn-add" type="button" onclick="document.getElementById('addModal').style.display='block'"><i class="fa-solid fa-plus" aria-hidden="true"></i> Add / Receive Stock</button>
                         <?php endif; ?>
                     </div>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <div id="lowStockModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="lowStockTitle">
+            <div class="modal-content stock-breakdown-modal-content">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:14px;">
+                    <div>
+                        <h3 id="lowStockTitle" style="margin:0; color:#a52a26;">Low Stock Vaccines</h3>
+                        <p style="margin:5px 0 0; color:#71806b; font-size:.82rem;"><?= $low_stock_count ?> vaccine type(s) with 10 or fewer doses remaining.</p>
+                    </div>
+                    <button type="button" class="alert-dismiss" aria-label="Close low-stock vaccines" onclick="closeLowStockModal()">&times;</button>
+                </div>
+                <?php if (!$low_stock_query): ?>
+                    <p class="inventory-state is-error">Could not load low-stock vaccines: <?= htmlspecialchars($conn->error, ENT_QUOTES, 'UTF-8') ?></p>
+                <?php elseif ($low_stock_items): ?>
+                    <div class="stock-breakdown-table-wrap">
+                        <table class="stock-breakdown-table">
+                            <thead>
+                                <tr>
+                                    <th>Vaccine</th>
+                                    <th>Category</th>
+                                    <th>Available Stock</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($low_stock_items as $low_stock): ?>
+                                    <tr>
+                                        <td><strong><?= htmlspecialchars($low_stock['vaccine_name'], ENT_QUOTES, 'UTF-8') ?></strong></td>
+                                        <td><?= ($low_stock['category'] ?? '') === 'Baby' ? 'Infant' : htmlspecialchars($low_stock['category'] ?? 'N/A', ENT_QUOTES, 'UTF-8') ?></td>
+                                        <td>
+                                            <span class="stock-badge <?= (int) $low_stock['available_stock'] <= 0 ? 'stock-badge-out' : 'stock-badge-low' ?>">
+                                                <?= (int) $low_stock['available_stock'] <= 0 ? 'Out of stock' : (int) $low_stock['available_stock'] . ' left' ?>
+                                            </span>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php elseif ($vaccine_item_count === 0): ?>
+                    <p class="inventory-state is-empty">No vaccines are registered in inventory yet.</p>
+                <?php else: ?>
+                    <p class="inventory-state">All vaccines are above the low-stock threshold.</p>
                 <?php endif; ?>
             </div>
         </div>
@@ -2226,10 +2288,12 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
             <div class="form-group">
                 <label>Manufactured Date *</label>
                 <input type="date" name="manufactured_date" id="manufactured_date" max="<?= date('Y-m-d') ?>" required onchange="updateVaccineDateLimits()">
+                <small>Must be on or before the stock entry date.</small>
             </div>
             <div class="form-group">
                 <label>Expiration Date *</label>
                 <input type="date" name="expiration_date" id="expiration_date" min="<?= date('Y-m-d', strtotime('+1 day')) ?>" required onchange="updateVaccineDateLimits()">
+                <small>Must be later than both the stock entry and manufactured dates.</small>
             </div>
             <div class="form-group">
                 <label>Oras ng stock entry *</label>
@@ -2295,7 +2359,7 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
             <div class="form-group">
                 <label for="edit_batch_id">Batch to Edit</label>
                 <select name="batch_id" id="edit_batch_id" onchange="loadEditBatchDetails()">
-                    <option value="">-- No batch selected --</option>
+                    <option value="0">-- No batch selected --</option>
                     <?php foreach ($edit_batches as $edit_batch): ?>
                         <option value="<?= (int) $edit_batch['id'] ?>"
                                 data-vaccine-id="<?= (int) $edit_batch['vaccine_id'] ?>"
@@ -2420,6 +2484,14 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
         document.getElementById('stockBreakdownModal').style.display = 'none';
     }
 
+    function openLowStockModal() {
+        document.getElementById('lowStockModal').style.display = 'block';
+    }
+
+    function closeLowStockModal() {
+        document.getElementById('lowStockModal').style.display = 'none';
+    }
+
     function openExpiredVaccineModal() {
         document.getElementById('expiredVaccineModal').style.display = 'block';
     }
@@ -2434,9 +2506,6 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
         const expirationDate = document.getElementById('expiration_date');
         const latestManufactureDate = stockDate.value || stockDate.max;
         manufacturedDate.max = latestManufactureDate;
-        if (manufacturedDate.value && manufacturedDate.value > latestManufactureDate) {
-            manufacturedDate.value = '';
-        }
 
         const latestRelevantDate = manufacturedDate.value > stockDate.value
             ? manufacturedDate.value
@@ -2447,14 +2516,25 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
             expirationDate.min = nextDate.toISOString().slice(0, 10);
         }
 
-        if (expirationDate.value && expirationDate.value < expirationDate.min) {
-            expirationDate.value = '';
-        }
+        manufacturedDate.setCustomValidity(
+            manufacturedDate.value && manufacturedDate.value > latestManufactureDate
+                ? 'Manufactured date must be on or before the stock entry date.'
+                : '');
+        expirationDate.setCustomValidity(
+            expirationDate.value && expirationDate.value < expirationDate.min
+                ? 'Expiration date must be after both the stock entry and manufactured dates.'
+                : '');
     }
 
     document.addEventListener('DOMContentLoaded', function() {
         updateVaccineDateLimits();
 
+        const lowStockModal = document.getElementById('lowStockModal');
+        lowStockModal.addEventListener('click', function(event) {
+            if (event.target === lowStockModal) {
+                closeLowStockModal();
+            }
+        });
         const stockBreakdownModal = document.getElementById('stockBreakdownModal');
         stockBreakdownModal.addEventListener('click', function(event) {
             if (event.target === stockBreakdownModal) {
@@ -2468,6 +2548,9 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
             }
         });
         document.addEventListener('keydown', function(event) {
+            if (event.key === 'Escape' && lowStockModal.style.display === 'block') {
+                closeLowStockModal();
+            }
             if (event.key === 'Escape' && stockBreakdownModal.style.display === 'block') {
                 closeStockBreakdown();
             }
@@ -2687,6 +2770,28 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
         filterVaccineOptions('add_category', 'add_vaccine_name');
         filterVaccineOptions('edit_category', 'edit_vaccine_name');
         updateStockPreview();
+
+        let hasUnsavedFormChanges = false;
+        document.querySelectorAll('form').forEach(function(form) {
+            form.addEventListener('input', function() {
+                hasUnsavedFormChanges = true;
+            });
+            form.addEventListener('change', function() {
+                hasUnsavedFormChanges = true;
+            });
+        });
+
+        window.setInterval(function() {
+            if (document.visibilityState !== 'visible' || hasUnsavedFormChanges) return;
+
+            const openModal = Array.from(document.querySelectorAll('.modal, .confirm-delete-modal'))
+                .some(function(modal) {
+                    return window.getComputedStyle(modal).display !== 'none';
+                });
+            if (openModal) return;
+
+            window.location.replace(window.location.pathname + window.location.search + window.location.hash);
+        }, 30000);
     });
 
     // Chart.js Setup
@@ -2745,5 +2850,6 @@ $has_chart_activity = array_sum($chart_in_array) + array_sum($chart_out_array) >
     });
 </script>
 
+<?php $notif_path = '../'; include '../notif_js.php'; ?>
 </body>
 </html>

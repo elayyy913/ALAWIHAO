@@ -44,7 +44,10 @@ $is_admin_role = isset($_SESSION['role']) && in_array($_SESSION['role'], ['Admin
         fetch(BASE + 'get_notifications.php')
             .then(function(r) { return r.json(); })
             .then(function(data) {
-                if (!data.success) return;
+                if (!data.success) {
+                    console.error(data.error || 'Unable to load notifications.');
+                    return;
+                }
                 var badge = document.getElementById('notifBellBadge');
                 var list  = document.getElementById('notifList');
                 if (!badge || !list) return;
@@ -61,20 +64,43 @@ $is_admin_role = isset($_SESSION['role']) && in_array($_SESSION['role'], ['Admin
                     return;
                 }
 
-                // NOTE: stopPropagation on each item so clicking inside
-                // dropdown does NOT trigger the document close-listener
-                list.innerHTML = data.notifications.map(function(n) {
+                var notificationItems = data.notifications.map(function(n) {
                     var url = getNotifUrl(n);
-                    return '<div class="notif-item ' + (n.is_read ? '' : 'unread') + '" '
-                         + 'onclick="event.stopPropagation(); markRead(' + n.id + (url ? ", '" + url + "'" : '') + ')" '
-                         + 'style="cursor:pointer;">'
-                         + '<div class="notif-title">' + n.title + '</div>'
-                         + '<div class="notif-msg">'   + n.message + '</div>'
-                         + '<div class="notif-time">'  + n.time_ago + '</div>'
-                         + '</div>';
-                }).join('');
+                    var item = document.createElement(url ? 'a' : 'div');
+                    item.className = 'notif-item ' + (n.is_read ? '' : 'unread');
+                    item.style.cursor = 'pointer';
+                    if (url) {
+                        item.href = url;
+                        item.style.display = 'block';
+                        item.style.color = 'inherit';
+                        item.style.textDecoration = 'none';
+                    }
+                    item.addEventListener('click', function(event) {
+                        event.stopPropagation();
+                        markRead(n.id);
+                    });
+
+                    var title = document.createElement('div');
+                    title.className = 'notif-title';
+                    title.textContent = n.title;
+                    item.appendChild(title);
+
+                    var message = document.createElement('div');
+                    message.className = 'notif-msg';
+                    message.textContent = n.message;
+                    item.appendChild(message);
+
+                    var time = document.createElement('div');
+                    time.className = 'notif-time';
+                    time.textContent = n.time_ago;
+                    item.appendChild(time);
+                    return item;
+                });
+                list.replaceChildren.apply(list, notificationItems);
             })
-            .catch(function() {});
+            .catch(function(error) {
+                console.error('Notification refresh failed:', error);
+            });
     }
     window.fetchNotifications = fetchNotifications;
 
@@ -97,6 +123,9 @@ $is_admin_role = isset($_SESSION['role']) && in_array($_SESSION['role'], ['Admin
             || title.indexOf('reschedule request') !== -1
             || message.indexOf('requested to reschedule') !== -1;
         if (IS_ADMIN) {
+            if (type === 'vaccine_low_stock' || type === 'vaccine_expired'
+                || title === 'low vaccine stock' || title === 'expired vaccine batch')
+                return new URL('vaccine_inventory.php', window.location.href).href;
             if (isRescheduleRequest)
                 return new URL('schedule_management.php?tab=reschedTab', window.location.href).href;
             if (type === 'new_registration' || type === 'registration')

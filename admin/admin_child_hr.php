@@ -77,22 +77,37 @@ if (isset($_POST['update_health'])) {
     } elseif (!$conn->begin_transaction()) {
         $record_error = 'Hindi masimulan ang ligtas na pag-save ng health record: ' . $conn->error;
     } else {
-        $vaccine_stmt = $conn->prepare("SELECT vaccine_name, available_stock FROM vaccines WHERE id = ? AND category = 'Baby' FOR UPDATE");
-        if (!$vaccine_stmt) {
-            $record_error = 'Hindi ma-validate ang vaccine inventory: ' . $conn->error;
+        $child_stmt = $conn->prepare("SELECT id FROM children WHERE id = ? AND status = 'Approved' FOR UPDATE");
+        if (!$child_stmt) {
+            $record_error = 'Hindi ma-validate ang napiling bata: ' . $conn->error;
         } else {
-            $vaccine_stmt->bind_param("i", $vaccine_id);
-            if (!$vaccine_stmt->execute()) {
-                $record_error = 'Hindi ma-validate ang vaccine inventory: ' . $vaccine_stmt->error;
-            } else {
-                $vaccine = $vaccine_stmt->get_result()->fetch_assoc();
-                if (!$vaccine) {
-                    $record_error = 'Hindi makita ang napiling baby vaccine sa inventory.';
-                } elseif ($quantity > (int) $vaccine['available_stock']) {
-                    $record_error = 'Kulang ang stock. Available lamang ang ' . (int) $vaccine['available_stock'] . ' unit(s).';
-                }
+            $child_stmt->bind_param("i", $c_id);
+            if (!$child_stmt->execute()) {
+                $record_error = 'Hindi ma-validate ang napiling bata: ' . $child_stmt->error;
+            } elseif (!$child_stmt->get_result()->fetch_assoc()) {
+                $record_error = 'Hindi makita ang napiling aprubadong bata. I-refresh ang page at subukang muli.';
             }
-            $vaccine_stmt->close();
+            $child_stmt->close();
+        }
+
+        if ($record_error === '') {
+            $vaccine_stmt = $conn->prepare("SELECT vaccine_name, available_stock FROM vaccines WHERE id = ? AND category = 'Baby' FOR UPDATE");
+            if (!$vaccine_stmt) {
+                $record_error = 'Hindi ma-validate ang vaccine inventory: ' . $conn->error;
+            } else {
+                $vaccine_stmt->bind_param("i", $vaccine_id);
+                if (!$vaccine_stmt->execute()) {
+                    $record_error = 'Hindi ma-validate ang vaccine inventory: ' . $vaccine_stmt->error;
+                } else {
+                    $vaccine = $vaccine_stmt->get_result()->fetch_assoc();
+                    if (!$vaccine) {
+                        $record_error = 'Hindi makita ang napiling baby vaccine sa inventory.';
+                    } elseif ($quantity > (int) $vaccine['available_stock']) {
+                        $record_error = 'Kulang ang stock. Available lamang ang ' . (int) $vaccine['available_stock'] . ' unit(s).';
+                    }
+                }
+                $vaccine_stmt->close();
+            }
         }
 
         if ($record_error === '') {

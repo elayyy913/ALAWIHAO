@@ -185,5 +185,5 @@
     }
 
     refreshSchedules();
-    window.setInterval(refreshSchedules, 5000);
+    window.setInterval(refreshSchedules, 30000);
 })();

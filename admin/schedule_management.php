@@ -1016,7 +1016,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['update_schedule'])) {
         || !in_array($appointment_type, ['Immunization', 'Check-up'], true)
         || $patient_name === '' || $service_type === '' || !$valid_date || !$valid_reschedule_date
         || !$valid_time || !$validDoseNumber
-        || !in_array($status, ['Pending', 'Completed', 'Cancelled', 'Reschedule Requested'], true)) {
+        || !in_array($status, ['Pending', 'Approved', 'Completed', 'Cancelled', 'Reschedule Requested'], true)) {
         http_response_code($csrf_valid ? 400 : 403);
         $message = "Invalid schedule details. Please refresh the page and try again.";
     } else {
@@ -1323,48 +1323,61 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['handle_reschedule'])) 
                             $message = "Unable to update schedule: " . $schedule_error;
                         } else {
                             $update_schedule->close();
-                            if (!$conn->commit()) {
-                                $commit_error = $conn->error;
+                            $requester_id = (int) $request['requester_id'];
+                            if ($requester_id < 1) {
                                 $conn->rollback();
-                                $message = "Unable to save the reschedule decision: " . $commit_error;
+                                $message = "Unable to notify the user: the reschedule request has no linked user account.";
                             } else {
-                                $message = $action === 'approve'
-                                    ? "Reschedule approved. The schedule is now set for " . date('F j, Y', strtotime($final_date)) . " at " . date('g:i A', strtotime($final_time)) . "."
-                                    : "Reschedule request rejected.";
-                                $reschedule_action_label = $action === 'approve' ? 'Approved' : 'Rejected';
-                                $reschedule_action_detail = $action === 'approve'
-                                    ? "to {$final_date} at {$final_time}"
-                                    : "requested for {$request['requested_date']} at {$request['requested_time']}";
-                                logAdminAction(
-                                    $conn,
-                                    "{$reschedule_action_label} reschedule request ID {$request_id} for schedule ID {$schedule_id} ({$request['patient_name']}) {$reschedule_action_detail}."
-                                );
+                                $date = $action === 'approve' ? $final_date : $request['schedule_date'];
+                                $time = $action === 'approve' ? $final_time : $request['schedule_time'];
+                                $date_fmt = date('F j, Y', strtotime($date));
+                                $time_fmt = date('g:i A', strtotime($time));
+                                $title = $action === 'approve'
+                                    ? "Reschedule Request Approved"
+                                    : "Reschedule Request Rejected";
+                                $notification_message = $action === 'approve'
+                                    ? "Your reschedule request for {$request['service_type']} has been approved. Your schedule is now {$date_fmt} at {$time_fmt}."
+                                    : "Your reschedule request for {$request['service_type']} was not approved. The current schedule on {$date_fmt} at {$time_fmt} remains.";
+                                $notification = $conn->prepare("INSERT INTO notifications
+                                    (user_id, target_role, schedule_id, title, message, type)
+                                    VALUES (?, 'User', ?, ?, ?, 'updated_schedule')");
 
-                                $requester_id = (int) $request['requester_id'];
-                                if ($requester_id > 0) {
-                                    $date = $action === 'approve' ? $final_date : $request['schedule_date'];
-                                    $time = $action === 'approve' ? $final_time : $request['schedule_time'];
-                                    $date_fmt = date('F j, Y', strtotime($date));
-                                    $time_fmt = date('g:i A', strtotime($time));
-                                    $title = $action === 'approve'
-                                        ? "Reschedule Request Approved"
-                                        : "Reschedule Request Rejected";
-                                    $notification_message = $action === 'approve'
-                                        ? "Your reschedule request for {$request['service_type']} has been approved. Your schedule is now {$date_fmt} at {$time_fmt}."
-                                        : "Your reschedule request for {$request['service_type']} was not approved. The current schedule on {$date_fmt} at {$time_fmt} remains.";
-                                    $notification = $conn->prepare("INSERT INTO notifications
-                                        (user_id, target_role, schedule_id, title, message, type)
-                                        VALUES (?, 'User', ?, ?, ?, 'updated_schedule')");
-                                    if ($notification) {
-                                        $notification->bind_param(
-                                            "iiss",
-                                            $requester_id,
-                                            $schedule_id,
-                                            $title,
-                                            $notification_message
-                                        );
-                                        $notification->execute();
+                                if (!$notification) {
+                                    $notification_error = $conn->error;
+                                    $conn->rollback();
+                                    $message = "Unable to prepare the user notification: " . $notification_error;
+                                } else {
+                                    $notification->bind_param(
+                                        "iiss",
+                                        $requester_id,
+                                        $schedule_id,
+                                        $title,
+                                        $notification_message
+                                    );
+                                    if (!$notification->execute()) {
+                                        $notification_error = $notification->error;
                                         $notification->close();
+                                        $conn->rollback();
+                                        $message = "Unable to save the user notification: " . $notification_error;
+                                    } else {
+                                        $notification->close();
+                                        if (!$conn->commit()) {
+                                            $commit_error = $conn->error;
+                                            $conn->rollback();
+                                            $message = "Unable to save the reschedule decision: " . $commit_error;
+                                        } else {
+                                            $message = $action === 'approve'
+                                                ? "Reschedule approved. The schedule is now set for " . date('F j, Y', strtotime($final_date)) . " at " . date('g:i A', strtotime($final_time)) . "."
+                                                : "Reschedule request rejected.";
+                                            $reschedule_action_label = $action === 'approve' ? 'Approved' : 'Rejected';
+                                            $reschedule_action_detail = $action === 'approve'
+                                                ? "to {$final_date} at {$final_time}"
+                                                : "requested for {$request['requested_date']} at {$request['requested_time']}";
+                                            logAdminAction(
+                                                $conn,
+                                                "{$reschedule_action_label} reschedule request ID {$request_id} for schedule ID {$schedule_id} ({$request['patient_name']}) {$reschedule_action_detail}."
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -1496,10 +1509,11 @@ $result_cancelled_reschedules = $conn->query("SELECT r.id AS request_id, r.reque
 if (!$result_cancelled_reschedules) {
     die("Unable to load cancelled reschedule requests: " . $conn->error);
 }
-// keep combined for backwards-compat (badge count on tab)
-$result_reschedule_count = $conn->query("SELECT COUNT(*) AS c FROM schedule_reschedule_requests r
-    JOIN schedules s ON s.id = r.schedule_id
-    WHERE r.status = 'Pending' AND s.status = 'Reschedule Requested'");
+// Count only actionable requests included in the child and maternal lists.
+$result_reschedule_count = $conn->query("SELECT COUNT(*) AS c FROM (" . $resched_base_sql . ") AS pending_reschedule_requests");
+if (!$result_reschedule_count) {
+    die("Unable to count pending reschedule requests: " . $conn->error);
+}
 $resched_total = $result_reschedule_count ? (int)$result_reschedule_count->fetch_assoc()['c'] : 0;
 $result_completed = $conn->query("SELECT * FROM schedules WHERE status = 'Completed' ORDER BY schedule_date DESC, schedule_time DESC");
 $result_schedule_change_approvals = false;
@@ -1939,6 +1953,11 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
             border-left: 3px solid var(--sage-green); margin-bottom: 15px;
         }
 
+        .error-msg {
+            color: #b42318; background: #fff1f0; padding: 10px;
+            border-left: 3px solid #d92d20; margin-bottom: 15px;
+        }
+
         @media (max-width: 900px) {
             #main {
                 margin-left: 0;
@@ -2090,7 +2109,14 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
             </div>
         </div>
 
-        <?php if(!empty($message)) echo "<div class='success-msg'>$message</div>"; ?>
+        <?php
+            $messageHttpStatus = http_response_code();
+            $messageIsError = $messageHttpStatus !== false && $messageHttpStatus >= 400;
+        ?>
+        <?php if (!empty($message)): ?>
+            <div class="<?= $messageIsError ? 'error-msg' : 'success-msg' ?>"
+                role="<?= $messageIsError ? 'alert' : 'status' ?>"><?= $message ?></div>
+        <?php endif; ?>
         <?php if (!$schedulePatientLinkReady): ?>
             <div class="success-msg" style="color:#92400e;background:#fffbeb;border-left-color:#f59e0b;">
                 Run <code>database_maternal_schedule_links.sql</code> in phpMyAdmin to enable reliable patient links for schedules.

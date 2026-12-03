@@ -15,6 +15,8 @@ if (!in_array($category, ['maternal', 'child'], true)) {
     exit('Select a valid vaccination report category.');
 }
 
+$unlinkedRecords = 0;
+
 if ($category === 'maternal') {
     $vaccineColumnResult = $conn->query("SHOW COLUMNS FROM maternal_records LIKE 'vaccine_given'");
     if (!$vaccineColumnResult) {
@@ -68,6 +70,21 @@ if ($category === 'maternal') {
         ORDER BY administered_date DESC, patient_name ASC";
     $title = 'Child Vaccination Report';
     $backUrl = 'admin_child_hr.php';
+
+    $unlinkedResult = $conn->query("SELECT COUNT(*) AS record_count
+        FROM infant_records ir
+        LEFT JOIN children c ON c.id = ir.child_id AND c.status = 'Approved'
+        WHERE c.id IS NULL
+          AND ir.vaccine_taken IS NOT NULL
+          AND TRIM(ir.vaccine_taken) <> ''
+          AND LOWER(TRIM(ir.vaccine_taken)) <> 'none'");
+    if (!$unlinkedResult) {
+        error_log('Could not count unlinked child vaccination records: ' . $conn->error);
+        http_response_code(500);
+        exit('Could not check for unlinked child vaccination records.');
+    }
+    $unlinkedRecords = (int) $unlinkedResult->fetch_assoc()['record_count'];
+    $unlinkedResult->free();
 }
 
 $result = $conn->query($sql);
@@ -84,6 +101,109 @@ while ($row = $result->fetch_assoc()) {
     $uniquePatients[(string) $row['patient_id']] = true;
 }
 $result->free();
+
+if ($category === 'child') {
+    $legacyResult = $conn->query("SELECT id AS patient_id, child_name AS patient_name,
+            vaccine_taken, administered_by
+        FROM children
+        WHERE status = 'Approved'
+          AND vaccine_taken IS NOT NULL
+          AND TRIM(vaccine_taken) <> ''
+          AND LOWER(TRIM(vaccine_taken)) <> 'none'");
+    if (!$legacyResult) {
+        error_log('Could not load legacy child vaccination records: ' . $conn->error);
+        http_response_code(500);
+        exit('Could not load legacy child vaccination records.');
+    }
+
+    $vaccineNames = [
+        'bcg' => 'BCG Vaccine',
+        'hepa b' => 'Hepatitis B Vaccine',
+        'hepatitis b' => 'Hepatitis B Vaccine',
+        'pentavalent' => 'Pentavalent Vaccine (DPT-Hep B-HIB)',
+        'opv' => 'Oral Polio Vaccine (OPV)',
+        'ipv' => 'Inactivated Polio Vaccine (IPV)',
+        'pcv' => 'Pneumococcal Conjugate Vaccine (PCV)',
+        'mmr' => 'Measles, Mumps, Rubella Vaccine (MMR)',
+    ];
+    $normalizeVaccineName = static function ($value): string {
+        $name = strtolower(trim((string) $value));
+        $name = preg_replace('/\s*\(\d{4}-\d{2}-\d{2}\)\s*/', ' ', $name);
+        $name = preg_replace('/\b(?:dose\s*\d+|\d+(?:st|nd|rd|th)?\s*dose)\b/i', ' ', $name);
+        $name = preg_replace('/\bvaccine\b/i', ' ', $name);
+        return trim(preg_replace('/[^a-z0-9]+/i', ' ', $name));
+    };
+
+    while ($child = $legacyResult->fetch_assoc()) {
+        $legacyVaccines = trim((string) $child['vaccine_taken']);
+        preg_match_all('/\b(BCG|Hepa(?:titis)?\s*B|Pentavalent|OPV|IPV|PCV|MMR)\b/i', $legacyVaccines, $matches, PREG_OFFSET_CAPTURE);
+        $legacyRows = [];
+
+        foreach ($matches[1] as $index => $match) {
+            $key = strtolower(preg_replace('/\s+/', ' ', trim($match[0])));
+            $segmentStart = $match[1];
+            $nextSegmentStart = $matches[1][$index + 1][1] ?? strlen($legacyVaccines);
+            $segment = substr($legacyVaccines, $segmentStart, $nextSegmentStart - $segmentStart);
+            $date = null;
+            if (preg_match('/\b(20\d{2}-\d{2}-\d{2})\b/', $segment, $dateMatch)) {
+                $date = $dateMatch[1];
+            }
+            $dose = null;
+            if (preg_match('/\b(?:dose\s*(\d+)|(\d+)(?:st|nd|rd|th)?\s*dose)\b/i', $segment, $doseMatch)) {
+                $dose = ($doseMatch[1] ?? '') !== '' ? $doseMatch[1] : ($doseMatch[2] ?? null);
+            }
+
+            $legacyRows[] = [
+                'patient_id' => $child['patient_id'],
+                'patient_name' => $child['patient_name'],
+                'vaccine_name' => ($vaccineNames[$key] ?? trim($match[0])) . ($dose !== null ? ' - Dose ' . $dose : ''),
+                'administered_date' => $date,
+                'administered_by' => $child['administered_by'],
+                'vaccine_amount' => null,
+                'vaccine_amount_unit' => null,
+            ];
+        }
+
+        if (!$legacyRows) {
+            $date = null;
+            if (preg_match('/\b(20\d{2}-\d{2}-\d{2})\b/', $legacyVaccines, $dateMatch)) {
+                $date = $dateMatch[1];
+            }
+            $legacyRows[] = [
+                'patient_id' => $child['patient_id'],
+                'patient_name' => $child['patient_name'],
+                'vaccine_name' => $legacyVaccines,
+                'administered_date' => $date,
+                'administered_by' => $child['administered_by'],
+                'vaccine_amount' => null,
+                'vaccine_amount_unit' => null,
+            ];
+        }
+
+        foreach ($legacyRows as $legacyRow) {
+            $legacyDate = (string) ($legacyRow['administered_date'] ?? '');
+            $isDuplicate = false;
+            foreach ($records as $record) {
+                if ((string) $record['patient_id'] === (string) $legacyRow['patient_id']
+                    && $normalizeVaccineName($record['vaccine_name']) === $normalizeVaccineName($legacyRow['vaccine_name'])
+                    && substr((string) ($record['administered_date'] ?? ''), 0, 10) === $legacyDate) {
+                    $isDuplicate = true;
+                    break;
+                }
+            }
+            if (!$isDuplicate) {
+                $records[] = $legacyRow;
+                $uniquePatients[(string) $legacyRow['patient_id']] = true;
+            }
+        }
+    }
+    $legacyResult->free();
+
+    usort($records, static function ($left, $right): int {
+        $dateOrder = strcmp((string) ($right['administered_date'] ?? ''), (string) ($left['administered_date'] ?? ''));
+        return $dateOrder !== 0 ? $dateOrder : strcasecmp((string) $left['patient_name'], (string) $right['patient_name']);
+    });
+}
 
 $downloadWord = ($_GET['format'] ?? '') === 'word';
 $embeddedPreview = ($_GET['embedded'] ?? '') === '1';
@@ -175,6 +295,11 @@ $generatedAt = date('F j, Y g:i A');
         Recorded vaccinations: <strong><?= count($records) ?></strong>
         &nbsp; | &nbsp; Patients vaccinated: <strong><?= count($uniquePatients) ?></strong>
     </p>
+    <?php if ($category === 'child' && $unlinkedRecords > 0): ?>
+    <p role="status" style="margin:0 0 12px; padding:10px 12px; border:1px solid #e6c46a; background:#fff8df; color:#684f12; font-size:12px;">
+        <?= $unlinkedRecords ?> administered vaccine record(s) are excluded because they are not linked to an approved child. Correct the child association before these records can appear in the report.
+    </p>
+    <?php endif; ?>
     <table class="report-table">
         <thead>
             <tr>

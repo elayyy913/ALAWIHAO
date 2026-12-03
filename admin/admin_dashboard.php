@@ -798,7 +798,7 @@ if (check_table_exists($conn, 'schedules')) {
                 </div>
             </details>
             <a class="quick-action" href="schedule_management.php"><i class="fa-regular fa-calendar-plus" aria-hidden="true"></i> Manage schedules</a>
-            <span class="dashboard-sync" role="status" aria-live="polite" title="Time this dashboard was loaded, Philippine Time"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Updated <time id="dashboardLastUpdated" datetime="<?php echo date(DATE_ATOM); ?>"><?php echo date('g:i:s A'); ?></time> PHT</span>
+            <span class="dashboard-sync" role="status" aria-live="polite" title="Time dashboard data was last refreshed, Philippine Time"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i> Updated <time id="dashboardLastUpdated" datetime="<?php echo date(DATE_ATOM); ?>"><?php echo date('g:i:s A'); ?></time> PHT</span>
         </nav>
         
         <?php if (!empty($message)): ?>
@@ -809,23 +809,23 @@ if (check_table_exists($conn, 'schedules')) {
         <div class="metrics-grid">
             <div class="metric-card">
                 <div class="metric-title">TOTAL PATIENTS</div>
-                <div class="metric-value"><?php echo $total_patients; ?></div>
+                <div class="metric-value" id="statTotalPatients"><?php echo $total_patients; ?></div>
             </div>
             
             <a class="metric-card" href="admin_maternal_hr.php">
                 <div class="metric-title">APPROVED MATERNAL</div>
-                <div class="metric-value"><?php echo $total_maternal; ?></div>
+                <div class="metric-value" id="statMaternal"><?php echo $total_maternal; ?></div>
             </a>
             
             <a class="metric-card" href="admin_child_hr.php">
                 <div class="metric-title">APPROVED INFANTS</div>
-                <div class="metric-value"><?php echo $total_infant; ?></div>
+                <div class="metric-value" id="statInfants"><?php echo $total_infant; ?></div>
             </a>
             
-            <a class="metric-card" href="schedule_management.php?tab=reschedTab" style="border-top-color: #D97706;">
+            <a class="metric-card" id="pendingApprovalCard" href="schedule_management.php?tab=reschedTab" style="border-top-color: #D97706;">
                 <div class="metric-title">RESCHEDULE REQUESTS</div>
-                <div class="metric-value" style="color: #D97706;"><?php echo $pending_reschedule_count; ?></div>
-                <div class="metric-note"><?php echo $pending_reschedule_count === 1 ? '1 pending request' : $pending_reschedule_count . ' pending requests'; ?></div>
+                <div class="metric-value" id="statPending" style="color: #D97706;"><?php echo $pending_reschedule_count; ?></div>
+                <div class="metric-note" id="pendingApprovalNote"><?php echo $pending_reschedule_count === 1 ? '1 pending request' : $pending_reschedule_count . ' pending requests'; ?></div>
             </a>
             
             <a class="metric-card" href="#today-appointments" style="border-top-color: #3B82F6;">
@@ -842,10 +842,11 @@ if (check_table_exists($conn, 'schedules')) {
                 <div class="card">
                     <div class="card-header-row">
                         <div class="card-header-title">Pending Newborn Enrollments</div>
-                        <span class="schedule-count"><?php echo $pending_infant_count; ?> pending</span>
+                        <span class="schedule-count"><span id="pendingNewbornCount"><?php echo $pending_infant_count; ?></span> pending</span>
                     </div>
                     <table>
-                        <tr><th>Baby Name</th><th>Mother</th><th>Action</th></tr>
+                        <thead><tr><th>Baby Name</th><th>Mother</th><th>Action</th></tr></thead>
+                        <tbody id="pendingNewbornTableBody">
                         <?php if($infant_pending && mysqli_num_rows($infant_pending) > 0): ?>
                             <?php while($row = mysqli_fetch_assoc($infant_pending)): ?>
                             <tr>
@@ -860,6 +861,7 @@ if (check_table_exists($conn, 'schedules')) {
                         <?php else: ?>
                             <tr><td colspan="3" class="no-data">No pending newborn enrollments.</td></tr>
                         <?php endif; ?>
+                        </tbody>
                     </table>
                 </div>
 
@@ -867,10 +869,11 @@ if (check_table_exists($conn, 'schedules')) {
                 <div class="card">
                     <div class="card-header-row">
                         <div class="card-header-title">Pending Maternal Enrollments</div>
-                        <span class="schedule-count"><?php echo $pending_maternal_count; ?> pending</span>
+                        <span class="schedule-count"><span id="pendingMaternalCount"><?php echo $pending_maternal_count; ?></span> pending</span>
                     </div>
                     <table>
-                        <tr><th>Patient Name</th><th>Action</th></tr>
+                        <thead><tr><th>Patient Name</th><th>Action</th></tr></thead>
+                        <tbody id="pendingMaternalTableBody">
                         <?php if($maternal_pending && mysqli_num_rows($maternal_pending) > 0): ?>
                             <?php while($row = mysqli_fetch_assoc($maternal_pending)): 
                                 $row['display_name'] = trim($row['client_fname'] . " " . $row['client_lname']);
@@ -886,6 +889,7 @@ if (check_table_exists($conn, 'schedules')) {
                         <?php else: ?>
                             <tr><td colspan="2" class="no-data">No pending maternal enrollments.</td></tr>
                         <?php endif; ?>
+                        </tbody>
                     </table>
                 </div>
             </div>
@@ -1533,6 +1537,7 @@ if (check_table_exists($conn, 'schedules')) {
 
 </script>
 <?php $notif_path = '../'; include '../notif_js.php'; ?>
-<script src="dashboard_schedule_live.js" defer></script>
+<script src="dashboard_summary_live.js" defer></script>
+<script src="dashboard_schedule_live.js?v=3" defer></script>
 </body>
 </html>

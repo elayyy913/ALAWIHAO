@@ -925,32 +925,32 @@ if (check_table_exists($conn, 'schedules')) {
             <div class="analytic-card">
                 <div class="metric-progress-heading">
                     <h5>Maternal appointments completed</h5>
-                    <span class="metric-percent"><?php echo $sched_mat_success_pct; ?>%</span>
+                    <span class="metric-percent" id="scheduleMaternalPercent"><?php echo $sched_mat_success_pct; ?>%</span>
                 </div>
-                <div class="metric-progress-track" role="progressbar" aria-label="Maternal appointments completed" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<?php echo $sched_mat_success_pct; ?>">
-                    <span class="metric-progress-fill" style="width: <?php echo $sched_mat_success_pct; ?>%;"></span>
+                <div class="metric-progress-track" id="scheduleMaternalTrack" role="progressbar" aria-label="Maternal appointments completed" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<?php echo $sched_mat_success_pct; ?>">
+                    <span class="metric-progress-fill" id="scheduleMaternalFill" style="width: <?php echo $sched_mat_success_pct; ?>%;"></span>
                 </div>
                 <div class="metric-counts">
-                    <span>Completed <strong><?php echo $sched_mat_completed; ?></strong></span>
-                    <span>Not completed <strong><?php echo $sched_mat_not_success; ?></strong></span>
+                    <span>Completed <strong id="scheduleMaternalCompleted"><?php echo $sched_mat_completed; ?></strong></span>
+                    <span>Not completed <strong id="scheduleMaternalNotCompleted"><?php echo $sched_mat_not_success; ?></strong></span>
                 </div>
-                <div class="metric-total"><?php echo $sched_mat_total; ?> total appointments</div>
-                <?php if ((int) $sched_mat_total === 0): ?><div class="metric-empty">No maternal appointments to report yet.</div><?php endif; ?>
+                <div class="metric-total" id="scheduleMaternalTotal"><?php echo $sched_mat_total; ?> total appointments</div>
+                <div class="metric-empty" id="scheduleMaternalEmpty" <?php echo (int) $sched_mat_total > 0 ? 'hidden' : ''; ?>>No maternal appointments to report yet.</div>
             </div>
             <div class="analytic-card">
                 <div class="metric-progress-heading">
                     <h5>Child immunizations completed</h5>
-                    <span class="metric-percent"><?php echo $sched_child_success_pct; ?>%</span>
+                    <span class="metric-percent" id="scheduleChildPercent"><?php echo $sched_child_success_pct; ?>%</span>
                 </div>
-                <div class="metric-progress-track" role="progressbar" aria-label="Child immunizations completed" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<?php echo $sched_child_success_pct; ?>">
-                    <span class="metric-progress-fill" style="width: <?php echo $sched_child_success_pct; ?>%;"></span>
+                <div class="metric-progress-track" id="scheduleChildTrack" role="progressbar" aria-label="Child immunizations completed" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<?php echo $sched_child_success_pct; ?>">
+                    <span class="metric-progress-fill" id="scheduleChildFill" style="width: <?php echo $sched_child_success_pct; ?>%;"></span>
                 </div>
                 <div class="metric-counts">
-                    <span>Completed <strong><?php echo $sched_child_completed; ?></strong></span>
-                    <span>Not completed <strong><?php echo $sched_child_not_success; ?></strong></span>
+                    <span>Completed <strong id="scheduleChildCompleted"><?php echo $sched_child_completed; ?></strong></span>
+                    <span>Not completed <strong id="scheduleChildNotCompleted"><?php echo $sched_child_not_success; ?></strong></span>
                 </div>
-                <div class="metric-total"><?php echo $sched_child_total; ?> total appointments</div>
-                <?php if ((int) $sched_child_total === 0): ?><div class="metric-empty">No child immunizations to report yet.</div><?php endif; ?>
+                <div class="metric-total" id="scheduleChildTotal"><?php echo $sched_child_total; ?> total appointments</div>
+                <div class="metric-empty" id="scheduleChildEmpty" <?php echo (int) $sched_child_total > 0 ? 'hidden' : ''; ?>>No child immunizations to report yet.</div>
             </div>
         </div>
     </section>
@@ -1090,7 +1090,7 @@ if (check_table_exists($conn, 'schedules')) {
 
     });
 
-    // LIVE STREAMING / POLLING INTERVAL (Bawat 4 segundo)
+    // Refresh dashboard data every 30 seconds.
     setInterval(function() {
         var nbModal = document.getElementById('newbornVerifyModal');
         var matModal = document.getElementById('verifyModal');
@@ -1167,23 +1167,35 @@ if (check_table_exists($conn, 'schedules')) {
                         updateRegistrationMetric('matRegistration', data.mat_approved, data.mat_pending, data.mat_rejected, data.mat_total_reg, 'Maternal');
                         updateRegistrationMetric('childRegistration', data.child_approved, data.child_pending, data.child_rejected, data.child_total_reg, 'Child');
 
-                // 3. Update Tables and Schedule Lists ONLY if no date inputs are active
-                const tables = document.querySelectorAll('.table-container table tbody');
-                if(tables.length >= 2) {
-                    tables[0].innerHTML = data.pending_newborns_html;
-                    tables[1].innerHTML = data.pending_maternal_html;
+                const updateScheduleMetric = (prefix, totalValue, completedValue) => {
+                    const total = Math.max(0, Number(totalValue) || 0);
+                    const completed = Math.min(total, Math.max(0, Number(completedValue) || 0));
+                    const notCompleted = total - completed;
+                    const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
+                    document.getElementById(prefix + 'Percent').innerText = percent + '%';
+                    document.getElementById(prefix + 'Fill').style.width = percent + '%';
+                    document.getElementById(prefix + 'Track').setAttribute('aria-valuenow', String(percent));
+                    document.getElementById(prefix + 'Completed').innerText = completed;
+                    document.getElementById(prefix + 'NotCompleted').innerText = notCompleted;
+                    document.getElementById(prefix + 'Total').innerText = total + ' total ' + (prefix === 'scheduleMaternal' ? 'appointments' : 'immunizations');
+                    document.getElementById(prefix + 'Empty').hidden = total > 0;
+                };
+                updateScheduleMetric('scheduleMaternal', data.schedule_maternal_total, data.schedule_maternal_completed);
+                updateScheduleMetric('scheduleChild', data.schedule_child_total, data.schedule_child_completed);
+
+                const pendingNewbornTable = document.getElementById('pendingNewbornTableBody');
+                const pendingMaternalTable = document.getElementById('pendingMaternalTableBody');
+                if (pendingNewbornTable && pendingMaternalTable) {
+                    pendingNewbornTable.innerHTML = data.pending_newborns_html;
+                    pendingMaternalTable.innerHTML = data.pending_maternal_html;
                 }
 
             })
             .catch(error => console.log('Live sync paused or offline error:', error));
-    }, 4000);
-</script>
-
-</script>
-
+    }, 30000);
 </script>
 
 <?php $notif_path = '../'; include '../notif_js.php'; ?>
-<script src="dashboard_schedule_live.js?v=2" defer></script>
+<script src="dashboard_schedule_live.js?v=3" defer></script>
 </body>
 </html>
