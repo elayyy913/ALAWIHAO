@@ -7,50 +7,201 @@ if (!isset($_SESSION['user_id'])) {
     exit();
 }
 
+function notifyMaternalScheduleUser($conn, $patient_id, $schedule_id, $title, $message, $type) {
+    $recipient_stmt = $conn->prepare("SELECT user_id FROM maternal_registration WHERE id = ? LIMIT 1");
+    if (!$recipient_stmt) {
+        error_log('Unable to prepare maternal schedule notification recipient lookup: ' . $conn->error);
+        return false;
+    }
+
+    $recipient_stmt->bind_param("i", $patient_id);
+    if (!$recipient_stmt->execute()) {
+        error_log('Unable to resolve maternal schedule notification recipient: ' . $recipient_stmt->error);
+        $recipient_stmt->close();
+        return false;
+    }
+
+    $recipients = $recipient_stmt->get_result();
+    $recipient = $recipients->fetch_assoc();
+    if (!$recipient || (int) $recipient['user_id'] < 1) {
+        error_log('Maternal schedule notification not sent: patient ID ' . (int) $patient_id . ' is not linked to a user account.');
+        $recipient_stmt->close();
+        return false;
+    }
+
+    $recipient_stmt->close();
+    $user_id = (int) $recipient['user_id'];
+
+    $notification_stmt = $conn->prepare("
+        INSERT INTO notifications (user_id, target_role, schedule_id, title, message, type, created_at)
+        VALUES (?, 'User', ?, ?, ?, ?, NOW())
+    ");
+    if (!$notification_stmt) {
+        error_log('Unable to prepare maternal schedule notification: ' . $conn->error);
+        return false;
+    }
+
+    $notification_stmt->bind_param("iisss", $user_id, $schedule_id, $title, $message, $type);
+    $saved = $notification_stmt->execute();
+    if (!$saved) {
+        error_log('Unable to create maternal schedule notification: ' . $notification_stmt->error);
+    }
+    $notification_stmt->close();
+    return $saved;
+}
+
+function getMaternalSchedulePatientId($conn, $schedule_id) {
+    $stmt = $conn->prepare("SELECT patient_id FROM maternal_schedules WHERE id = ? LIMIT 1");
+    if (!$stmt) {
+        error_log('Unable to prepare maternal schedule patient lookup: ' . $conn->error);
+        return 0;
+    }
+
+    $stmt->bind_param("i", $schedule_id);
+    if (!$stmt->execute()) {
+        error_log('Unable to load maternal schedule patient: ' . $stmt->error);
+        $stmt->close();
+        return 0;
+    }
+
+    $schedule = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!$schedule) {
+        error_log('Unable to find maternal schedule ID ' . (int) $schedule_id . ' for notification.');
+        return 0;
+    }
+    return (int) $schedule['patient_id'];
+}
+
+$appointment_types = ['Prenatal Checkup', 'Post-partum', 'Consultation'];
+
 // Get the current filter date from URL or default to today
 $view_date = isset($_GET['view_date']) ? $_GET['view_date'] : date('Y-m-d');
 
 // --- 1. HANDLE NEW SCHEDULE (Mano-mano Date) ---
 if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_sched'])) {
-    $m_id = $_POST['maternal_id'];
-    $type = mysqli_real_escape_string($conn, $_POST['appointment_type']);
-    $date = $_POST['appointment_date']; 
+    $m_id = (int) $_POST['maternal_id'];
+    $type = trim($_POST['appointment_type'] ?? '');
+    $date = $_POST['appointment_date'];
     $time = $_POST['appointment_time'];
 
-    $sql = "INSERT INTO maternal_schedules (maternal_id, appointment_type, appointment_date, appointment_time, status) 
-            VALUES (?, ?, ?, ?, 'Pending')";
+    if (!in_array($type, $appointment_types, true)) {
+        error_log('Unable to create maternal schedule: invalid appointment type.');
+        header("Location: admin_sched_maternal.php?view_date=$date");
+        exit();
+    }
+
+    $patient_stmt = $conn->prepare("
+        SELECT id, CONCAT_WS(' ', NULLIF(TRIM(client_fname), ''), NULLIF(TRIM(client_mi), ''), NULLIF(TRIM(client_lname), '')) AS full_name
+        FROM maternal_registration
+        WHERE id = ?
+        LIMIT 1
+    ");
+    if (!$patient_stmt) {
+        error_log('Unable to prepare maternal patient lookup: ' . $conn->error);
+        header("Location: admin_sched_maternal.php?view_date=$date");
+        exit();
+    }
+    $patient_stmt->bind_param("i", $m_id);
+    if (!$patient_stmt->execute()) {
+        error_log('Unable to load maternal patient: ' . $patient_stmt->error);
+        $patient_stmt->close();
+        header("Location: admin_sched_maternal.php?view_date=$date");
+        exit();
+    }
+    $patient = $patient_stmt->get_result()->fetch_assoc();
+    $patient_stmt->close();
+
+    if (!$patient) {
+        error_log('Unable to create maternal schedule: patient ID ' . $m_id . ' was not found.');
+        header("Location: admin_sched_maternal.php?view_date=$date");
+        exit();
+    }
+
+    $sql = "INSERT INTO maternal_schedules (patient_id, patient_name, schedule_date, schedule_time, purpose, status)
+            VALUES (?, ?, ?, ?, ?, 'Pending')";
     $stmt = $conn->prepare($sql);
-    $stmt->bind_param("isss", $m_id, $type, $date, $time);
-    $stmt->execute();
+    $stmt->bind_param("issss", $m_id, $patient['full_name'], $date, $time, $type);
+    if ($stmt->execute()) {
+        $maternal_schedule_id = (int) $conn->insert_id;
+        $date_label = date('F j, Y', strtotime($date));
+        $time_label = date('g:i A', strtotime($time));
+        notifyMaternalScheduleUser(
+            $conn,
+            $m_id,
+            $maternal_schedule_id,
+            'New Maternal Appointment',
+            "You have a new maternal appointment ({$type}) scheduled for {$date_label} at {$time_label}.",
+            'maternal_schedule'
+        );
+    } else {
+        error_log('Unable to create maternal schedule: ' . $stmt->error);
+    }
     header("Location: admin_sched_maternal.php?view_date=$date");
     exit();
 }
 
 // --- 2. HANDLE EDIT (Update Type, Date, Time only - Name is Read-only) ---
 if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['edit_sched'])) {
-    $s_id = $_POST['sched_id'];
-    $type = mysqli_real_escape_string($conn, $_POST['appointment_type']);
+    $s_id = (int) $_POST['sched_id'];
+    $type = trim($_POST['appointment_type'] ?? '');
     $date = $_POST['appointment_date'];
     $time = $_POST['appointment_time'];
 
-    $sql = "UPDATE maternal_schedules SET appointment_type = ?, appointment_date = ?, appointment_time = ? WHERE id = ?";
+    if (!in_array($type, $appointment_types, true)) {
+        error_log('Unable to update maternal schedule: invalid appointment type.');
+        header("Location: admin_sched_maternal.php?view_date=$view_date");
+        exit();
+    }
+
+    $patient_id = getMaternalSchedulePatientId($conn, $s_id);
+
+    $sql = "UPDATE maternal_schedules SET purpose = ?, schedule_date = ?, schedule_time = ? WHERE id = ?";
     $stmt = $conn->prepare($sql);
     $stmt->bind_param("sssi", $type, $date, $time, $s_id);
-    $stmt->execute();
+    if (!$stmt->execute()) {
+        error_log('Unable to update maternal schedule: ' . $stmt->error);
+    } elseif ($patient_id > 0) {
+        $date_label = date('F j, Y', strtotime($date));
+        $time_label = date('g:i A', strtotime($time));
+        notifyMaternalScheduleUser(
+            $conn,
+            $patient_id,
+            (int) $s_id,
+            'Maternal Appointment Updated',
+            "Your maternal appointment has been updated to {$type} on {$date_label} at {$time_label}.",
+            'maternal_schedule'
+        );
+    }
     header("Location: admin_sched_maternal.php?view_date=$view_date");
     exit();
 }
 
 // --- 3. HANDLE RESCHEDULE STATUS (Action from the Resched Button) ---
 if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['resched_action'])) {
-    $s_id = $_POST['sched_id'];
+    $s_id = (int) $_POST['sched_id'];
     $new_date = $_POST['new_date'];
     $new_time = $_POST['new_time'];
 
-    $sql = "UPDATE maternal_schedules SET appointment_date = ?, appointment_time = ?, status = 'Rescheduled' WHERE id = ?";
+    $patient_id = getMaternalSchedulePatientId($conn, $s_id);
+
+    $sql = "UPDATE maternal_schedules SET schedule_date = ?, schedule_time = ?, status = 'Rescheduled' WHERE id = ?";
     $stmt = $conn->prepare($sql);
     $stmt->bind_param("ssi", $new_date, $new_time, $s_id);
-    $stmt->execute();
+    if (!$stmt->execute()) {
+        error_log('Unable to reschedule maternal appointment: ' . $stmt->error);
+    } elseif ($patient_id > 0) {
+        $date_label = date('F j, Y', strtotime($new_date));
+        $time_label = date('g:i A', strtotime($new_time));
+        notifyMaternalScheduleUser(
+            $conn,
+            $patient_id,
+            (int) $s_id,
+            'Maternal Appointment Rescheduled',
+            "Your maternal appointment has been rescheduled to {$date_label} at {$time_label}.",
+            'maternal_schedule'
+        );
+    }
     header("Location: admin_sched_maternal.php?view_date=$new_date");
     exit();
 }
@@ -72,25 +223,26 @@ if (isset($_GET['done_id'])) {
 }
 
 // --- 6. FETCH DATA FOR LISTS ---
-$mothers = $conn->query("SELECT id, full_name FROM maternal_registrations ORDER BY full_name ASC");
+$mothers = $conn->query("
+    SELECT id, CONCAT_WS(' ', NULLIF(TRIM(client_fname), ''), NULLIF(TRIM(client_mi), ''), NULLIF(TRIM(client_lname), '')) AS full_name
+    FROM maternal_registration
+    ORDER BY client_lname ASC, client_fname ASC
+");
 
 // Pending List (Left Side)
-$pending_res = $conn->query("SELECT s.*, m.full_name FROM maternal_schedules s 
-    JOIN maternal_registrations m ON s.maternal_id = m.id 
-    WHERE s.appointment_date = '$view_date' AND s.status = 'Pending' 
-    ORDER BY s.appointment_time ASC");
+$pending_res = $conn->query("SELECT s.*, s.patient_name AS full_name FROM maternal_schedules s
+    WHERE s.schedule_date = '$view_date' AND s.status = 'Pending'
+    ORDER BY s.schedule_time ASC");
 
 // Rescheduled (Sidebar)
-$resched_res = $conn->query("SELECT s.*, m.full_name FROM maternal_schedules s 
-    JOIN maternal_registrations m ON s.maternal_id = m.id 
-    WHERE s.appointment_date = '$view_date' AND s.status = 'Rescheduled' 
-    ORDER BY s.appointment_time ASC");
+$resched_res = $conn->query("SELECT s.*, s.patient_name AS full_name FROM maternal_schedules s
+    WHERE s.schedule_date = '$view_date' AND s.status = 'Rescheduled'
+    ORDER BY s.schedule_time ASC");
 
 // Completed (Sidebar)
-$completed_res = $conn->query("SELECT s.*, m.full_name FROM maternal_schedules s 
-    JOIN maternal_registrations m ON s.maternal_id = m.id 
-    WHERE s.appointment_date = '$view_date' AND s.status = 'Completed' 
-    ORDER BY s.appointment_time ASC");
+$completed_res = $conn->query("SELECT s.*, s.patient_name AS full_name FROM maternal_schedules s
+    WHERE s.schedule_date = '$view_date' AND s.status = 'Completed'
+    ORDER BY s.schedule_time ASC");
 ?>
 
 <!DOCTYPE html>
@@ -159,7 +311,7 @@ $completed_res = $conn->query("SELECT s.*, m.full_name FROM maternal_schedules s
                     <div class="patient-item">
                         <div>
                             <strong><?= htmlspecialchars($row['full_name']) ?></strong><br>
-                            <small style="color:#666;"><?= $row['appointment_type'] ?> | <?= date('h:i A', strtotime($row['appointment_time'])) ?></small>
+                            <small style="color:#666;"><?= htmlspecialchars($row['purpose']) ?> | <?= date('h:i A', strtotime($row['schedule_time'])) ?></small>
                         </div>
                         <div>
                             <a href="admin_sched_maternal.php?done_id=<?= $row['id'] ?>&view_date=<?= $view_date ?>" class="btn-done">Done</a>
@@ -180,7 +332,7 @@ $completed_res = $conn->query("SELECT s.*, m.full_name FROM maternal_schedules s
                     <div class="mini-entry">
                         <span><?= htmlspecialchars($row['full_name']) ?></span>
                         <div class="action-links">
-                            <span class="btn-edit-small" onclick="openEditModal('<?= $row['id'] ?>', '<?= addslashes($row['full_name']) ?>', '<?= $row['appointment_type'] ?>', '<?= $row['appointment_date'] ?>', '<?= $row['appointment_time'] ?>')">Edit</span>
+                            <span class="btn-edit-small" onclick="openEditModal('<?= $row['id'] ?>', '<?= addslashes($row['full_name']) ?>', '<?= addslashes($row['purpose']) ?>', '<?= $row['schedule_date'] ?>', '<?= $row['schedule_time'] ?>')">Edit</span>
                             <a href="admin_sched_maternal.php?delete_id=<?= $row['id'] ?>&view_date=<?= $view_date ?>" class="btn-del-small" data-confirm-title="Remove appointment?" data-confirm="Are you sure you want to remove this appointment?" data-confirm-label="Remove">Remove</a>
                         </div>
                     </div>
@@ -193,7 +345,7 @@ $completed_res = $conn->query("SELECT s.*, m.full_name FROM maternal_schedules s
                     <div class="mini-entry">
                         <span><?= htmlspecialchars($row['full_name']) ?></span>
                         <div class="action-links">
-                            <span class="btn-edit-small" onclick="openEditModal('<?= $row['id'] ?>', '<?= addslashes($row['full_name']) ?>', '<?= $row['appointment_type'] ?>', '<?= $row['appointment_date'] ?>', '<?= $row['appointment_time'] ?>')">Edit</span>
+                            <span class="btn-edit-small" onclick="openEditModal('<?= $row['id'] ?>', '<?= addslashes($row['full_name']) ?>', '<?= addslashes($row['purpose']) ?>', '<?= $row['schedule_date'] ?>', '<?= $row['schedule_time'] ?>')">Edit</span>
                             <a href="admin_sched_maternal.php?delete_id=<?= $row['id'] ?>&view_date=<?= $view_date ?>" class="btn-del-small" data-confirm-title="Remove appointment?" data-confirm="Are you sure you want to remove this appointment?" data-confirm-label="Remove">Remove</a>
                         </div>
                     </div>
@@ -214,6 +366,12 @@ $completed_res = $conn->query("SELECT s.*, m.full_name FROM maternal_schedules s
                 <?php $mothers->data_seek(0); while($m = $mothers->fetch_assoc()): ?>
                     <option value="<?= $m['id'] ?>"><?= htmlspecialchars($m['full_name']) ?></option>
                 <?php endwhile; ?>
+            </select>
+            <label>Appointment Type</label>
+            <select name="appointment_type" required>
+                <?php foreach ($appointment_types as $appointment_type): ?>
+                    <option value="<?= htmlspecialchars($appointment_type) ?>"><?= htmlspecialchars($appointment_type) ?></option>
+                <?php endforeach; ?>
             </select>
             <label>Date</label><input type="date" name="appointment_date" required>
             <label>Time</label><input type="time" name="appointment_time" required>
@@ -245,7 +403,9 @@ $completed_res = $conn->query("SELECT s.*, m.full_name FROM maternal_schedules s
             <input type="hidden" name="sched_id" id="editId">
             <label>Type</label>
             <select name="appointment_type" id="editType">
-                <option>Prenatal Checkup</option><option>Post-partum</option><option>Consultation</option>
+                <?php foreach ($appointment_types as $appointment_type): ?>
+                    <option value="<?= htmlspecialchars($appointment_type) ?>"><?= htmlspecialchars($appointment_type) ?></option>
+                <?php endforeach; ?>
             </select>
             <label>Date</label><input type="date" name="appointment_date" id="editDate" required>
             <label>Time</label><input type="time" name="appointment_time" id="editTime" required>

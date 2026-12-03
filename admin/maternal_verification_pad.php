@@ -17,11 +17,8 @@
  *                            "SELECT * FROM children WHERE status='Pending'"
  *   - $pending_preg_list    : mysqli_result mula sa maternal_registration (Pending)
  *
- * MAHALAGA: HUWAG baguhin ang pagkakasunod-sunod ng 2 table-container sa ibaba
- * (Newborn -> Maternal). Umaasa dito ang live-polling script sa
- * ibaba ng super_admin_dashboard.php (document.querySelectorAll('.table-container
- * table tbody') -> tables[0]/[1]) para malaman kung aling <tbody> ang
- * papalitan tuwing may bagong data mula sa fetch_dashboard_data.php.
+ * The dashboard live-polling scripts target the pending tables by their
+ * pendingNewbornTableBody and pendingMaternalTableBody IDs.
  * ---------------------------------------------------------------------
  */
 ?>
@@ -31,7 +28,7 @@
                 <h3>Newborn Registration Approval</h3>
                 <table>
                     <thead><tr><th>Infant Name</th><th>Mother's Name</th><th>Action</th></tr></thead>
-                    <tbody>
+                    <tbody id="pendingNewbornTableBody">
                         <?php if (mysqli_num_rows($pending_list) > 0): while($row = mysqli_fetch_assoc($pending_list)): ?>
                         <tr>
                             <td><?php echo htmlspecialchars($row['child_name']); ?></td>
@@ -51,7 +48,7 @@
                 <h3>Maternal Registration Approval</h3>
                 <table>
                     <thead><tr><th>Patient Name</th><th>Action</th></tr></thead>
-                    <tbody>
+                    <tbody id="pendingMaternalTableBody">
                         <?php if (mysqli_num_rows($pending_preg_list) > 0): while($row = mysqli_fetch_assoc($pending_preg_list)): 
                             $row['display_name'] = trim($row['client_fname'] . " " . $row['client_lname']);
                         ?>

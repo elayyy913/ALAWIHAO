@@ -553,14 +553,14 @@ switch ($_GET['status'] ?? '') {
                     <label>CONTACT NUMBER:</label>
                     <div class="phone-field">
                         <select id="countrySelect" class="phone-country-select" name="contact_country" aria-label="Choose country">
-                            <option value="PH" data-flag="🇵🇭" data-code="+63" data-pattern="^09\\d{9}$" selected>🇵🇭 +63</option>
+                            <option value="PH" data-flag="🇵🇭" data-code="+63" data-pattern="^9\\d{9}$" selected>🇵🇭 +63</option>
                             <option value="US" data-flag="🇺🇸" data-code="+1" data-pattern="^\\d{10}$">🇺🇸 +1</option>
                             <option value="UK" data-flag="🇬🇧" data-code="+44" data-pattern="^\\d{10,11}$">🇬🇧 +44</option>
                             <option value="AU" data-flag="🇦🇺" data-code="+61" data-pattern="^\\d{9}$">🇦🇺 +61</option>
                         </select>
-                        <input id="contactInput" class="phone-input" type="tel" name="contact" value="<?php echo $escapeValue($maternalDefaults['contact'] ?? ''); ?>" data-required="true"<?php echo $hasMaternalProfile ? '' : ' required'; ?> inputmode="numeric" maxlength="11" pattern="^09\d{9}$" placeholder="09123456789" title="Enter a valid Philippine mobile number (11 digits starting with 09)">
+                        <input id="contactInput" class="phone-input" type="tel" name="contact" value="<?php echo $escapeValue($maternalDefaults['contact'] ?? ''); ?>" data-required="true"<?php echo $hasMaternalProfile ? '' : ' required'; ?> inputmode="numeric" maxlength="11" pattern="^9\d{9}$" placeholder="9123456789" title="Enter the 10-digit number after +63">
                     </div>
-                    <small class="field-hint" id="contactHint">Philippine format: 09XXXXXXXXX</small>
+                    <small class="field-hint" id="contactHint">Enter 10 digits after +63 (e.g. 9123456789)</small>
                 </div>
                 <div class="form-group">
                     <label>PHIC CAT:</label>
@@ -777,7 +777,7 @@ switch ($_GET['status'] ?? '') {
 
         if (countrySelect && contactInput) {
             const countryRules = {
-                PH: { maxLength: 11, pattern: /^09\d{9}$/, hint: 'Philippine format: 09XXXXXXXXX', placeholder: 'e.g. 09123456789' },
+                PH: { maxLength: 10, pattern: /^9\d{9}$/, hint: 'Enter 10 digits after +63 (e.g. 9123456789)', placeholder: 'e.g. 9123456789' },
                 US: { maxLength: 10, pattern: /^\d{10}$/, hint: 'US format: 10-digit number', placeholder: 'e.g. 5551234567' },
                 UK: { maxLength: 11, pattern: /^\d{10,11}$/, hint: 'UK format: 10-11 digits', placeholder: 'e.g. 7123456789' },
                 AU: { maxLength: 9, pattern: /^\d{9}$/, hint: 'Australia format: 9-digit number', placeholder: 'e.g. 412345678' }
@@ -787,13 +787,16 @@ switch ($_GET['status'] ?? '') {
                 const country = countrySelect.value;
                 const rule = countryRules[country] || countryRules.PH;
 
-                contactInput.maxLength = rule.maxLength;
+                contactInput.maxLength = rule.maxLength + (country === 'PH' ? 1 : 0);
                 contactInput.placeholder = rule.placeholder;
                 contactInput.setAttribute('pattern', rule.pattern.source);
                 contactInput.setAttribute('title', 'Enter a valid ' + country + ' phone number.');
                 contactHint.textContent = rule.hint;
 
-                contactInput.value = contactInput.value.replace(/\D/g, '').slice(0, rule.maxLength);
+                let digits = contactInput.value.replace(/\D/g, '');
+                if (country === 'PH' && digits.startsWith('63') && digits.length === 12) digits = digits.slice(2);
+                if (country === 'PH' && digits.startsWith('0') && digits.length === 11) digits = digits.slice(1);
+                contactInput.value = digits.slice(0, rule.maxLength);
                 contactInput.setCustomValidity('');
             }
 
@@ -805,8 +808,8 @@ switch ($_GET['status'] ?? '') {
                 let digits = this.value.replace(/\D/g, '');
 
                 if (country === 'PH') {
-                    if (digits.startsWith('63')) digits = digits.slice(2);
-                    if (!digits.startsWith('0')) digits = digits.replace(/^/, '');
+                    if (digits.startsWith('63') && digits.length === 12) digits = digits.slice(2);
+                    if (digits.startsWith('0') && digits.length > 1) digits = digits.slice(1);
                     digits = digits.slice(0, rule.maxLength);
                 } else {
                     digits = digits.slice(0, rule.maxLength);

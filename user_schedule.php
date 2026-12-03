@@ -288,39 +288,32 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['request_reschedule']))
     }
 }
 
+$schedule_notices = [];
+$notice_stmt = $conn->prepare("SELECT title, message, created_at
+    FROM notifications
+    WHERE user_id = ? AND target_role = 'User' AND type = 'updated_schedule'
+      AND (title LIKE '%Reschedule%' OR title = 'Schedule Updated')
+      AND created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+    ORDER BY created_at DESC
+    LIMIT 5");
+if ($notice_stmt) {
+    $notice_stmt->bind_param("i", $user_id);
+    if ($notice_stmt->execute()) {
+        $schedule_notices = $notice_stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    } else {
+        error_log('Unable to load schedule notifications: ' . $notice_stmt->error);
+    }
+    $notice_stmt->close();
+} else {
+    error_log('Unable to prepare schedule notifications: ' . $conn->error);
+}
+
 $today = date('Y-m-d');
-$patient_names = [];
-
-// 1. Kunin ang buong pangalan ng nanay (Maternal) na pagmamay-ari ng kasalukuyang naka-login na user
-$stmt_m = $conn->prepare("SELECT CONCAT(client_fname, ' ', client_lname) AS full_name FROM maternal_registration WHERE user_id = ?"); 
-$stmt_m->bind_param("i", $user_id);
-$stmt_m->execute();
-$res_m = $stmt_m->get_result();
-while($row_m = $res_m->fetch_assoc()) {
-    $patient_names[] = trim($row_m['full_name']);
-}
-$stmt_m->close();
-
-
-// 2. Kunin ang pangalan ng mga anak (Child)
-$stmt_c = $conn->prepare("SELECT child_name FROM children WHERE user_id = ?"); 
-$stmt_c->bind_param("i", $user_id);
-$stmt_c->execute();
-$res_c = $stmt_c->get_result();
-while($row_c = $res_c->fetch_assoc()) {
-    $patient_names[] = $row_c['child_name'];
-}
-$stmt_c->close();
-
-
 $upcoming_schedules = [];
 $history_schedules = [];
 $reschedule_history = [];
 
-if (count($patient_names) > 0) {
-    $placeholders = implode(',', array_fill(0, count($patient_names), '?'));
-    $types = str_repeat('s', count($patient_names));
-    
+{
     $request_table_result = mysqli_query($conn, "SHOW TABLES LIKE 'schedule_reschedule_requests'");
     $has_reschedule_requests = $request_table_result && mysqli_num_rows($request_table_result) > 0;
     $latest_request_join = $has_reschedule_requests
@@ -356,15 +349,34 @@ if (count($patient_names) > 0) {
                 0 AS has_approved_current_reschedule";
     $sched_query = "SELECT s.*{$latest_request_select}
         FROM schedules s{$latest_request_join}
-        WHERE s.patient_name IN ($placeholders)
+        WHERE (
+            (LOWER(s.category) = 'maternal' AND EXISTS (
+                SELECT 1 FROM maternal_registration m
+                WHERE m.user_id = ?
+                  AND (
+                      s.patient_id = m.id
+                      OR ((s.patient_id IS NULL OR s.patient_id = 0)
+                          AND LOWER(TRIM(s.patient_name)) =
+                              LOWER(TRIM(CONCAT_WS(' ', m.client_fname, m.client_lname))))
+                  )
+            ))
+            OR (LOWER(s.category) = 'child' AND EXISTS (
+                SELECT 1 FROM children c
+                WHERE c.user_id = ?
+                  AND (
+                      s.patient_id = c.id
+                      OR ((s.patient_id IS NULL OR s.patient_id = 0)
+                          AND LOWER(TRIM(s.patient_name)) = LOWER(TRIM(c.child_name)))
+                  )
+            ))
+        )
         ORDER BY s.schedule_date ASC, s.schedule_time ASC";
     if ($stmt = $conn->prepare($sched_query)) {
-        $bind_params = array_merge([$types], $patient_names);
-        $tmp = [];
-        foreach($bind_params as $key => $value) { $tmp[$key] = &$bind_params[$key]; }
-        call_user_func_array([$stmt, 'bind_param'], $tmp);
+        $stmt->bind_param("ii", $user_id, $user_id);
 
-        $stmt->execute();
+        if (!$stmt->execute()) {
+            error_log('Unable to load user appointments: ' . $stmt->error);
+        }
         $result = $stmt->get_result();
 
         while ($row = $result->fetch_assoc()) {
@@ -744,6 +756,19 @@ foreach ($schedule_categories as $category => $label) {
         </div>
 
         <?php echo $message; ?>
+
+        <?php if ($schedule_notices): ?>
+            <section aria-label="Schedule updates" style="background:#fffaf0;border:1px solid #f3d9a3;border-left:5px solid #d4a373;border-radius:12px;padding:16px 20px;margin-bottom:20px;">
+                <h3 style="margin:0 0 12px;color:#6b4c23;">Schedule Updates</h3>
+                <?php foreach ($schedule_notices as $notice): ?>
+                    <article style="padding:10px 0;border-top:1px solid #f0e2c7;">
+                        <strong><?= htmlspecialchars($notice['title'], ENT_QUOTES, 'UTF-8') ?></strong>
+                        <p style="margin:5px 0;color:#526174;"><?= htmlspecialchars($notice['message'], ENT_QUOTES, 'UTF-8') ?></p>
+                        <small style="color:#788276;"><?= date('M j, Y g:i A', strtotime($notice['created_at'])) ?></small>
+                    </article>
+                <?php endforeach; ?>
+            </section>
+        <?php endif; ?>
 
         <div class="tabs">
             <button class="tab-btn active" onclick="switchTab('upcoming', event)">Upcoming (<?= count($upcoming_schedules) ?>)</button>
