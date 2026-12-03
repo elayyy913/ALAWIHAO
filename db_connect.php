@@ -72,12 +72,24 @@ if (!function_exists('ensureRescheduleRequestsTable')) {
             requested_date DATE NOT NULL,
             requested_time TIME NOT NULL,
             reason TEXT NOT NULL,
+            cancellation_reason TEXT NULL,
             status VARCHAR(30) NOT NULL DEFAULT 'Pending',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             INDEX idx_schedule_request_status (schedule_id, status),
             INDEX idx_requester_id (requester_id)
         )";
-        return mysqli_query($conn, $create_table);
+        if (!mysqli_query($conn, $create_table)) {
+            return false;
+        }
+
+        $column = $conn->query("SHOW COLUMNS FROM schedule_reschedule_requests LIKE 'cancellation_reason'");
+        if (!$column) {
+            return false;
+        }
+        if ($column->num_rows > 0) {
+            return true;
+        }
+        return $conn->query("ALTER TABLE schedule_reschedule_requests ADD COLUMN cancellation_reason TEXT NULL AFTER reason");
     }
 }
 
@@ -91,6 +103,33 @@ if (!function_exists('ensureRescheduleAllowedDateColumn')) {
             return true;
         }
         return $conn->query("ALTER TABLE schedules ADD COLUMN reschedule_allowed_date DATE NULL AFTER schedule_date");
+    }
+}
+
+if (!function_exists('ensureScheduleRescheduleAllowedDatesTable')) {
+    function ensureScheduleRescheduleAllowedDatesTable($conn) {
+        $create_table = "CREATE TABLE IF NOT EXISTS schedule_reschedule_allowed_dates (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            schedule_id INT NOT NULL,
+            allowed_date DATE NOT NULL,
+            UNIQUE KEY uq_schedule_allowed_date (schedule_id, allowed_date),
+            INDEX idx_allowed_date (allowed_date)
+        )";
+        return mysqli_query($conn, $create_table);
+    }
+}
+
+if (!function_exists('ensureScheduleRescheduleAllowedTimesTable')) {
+    function ensureScheduleRescheduleAllowedTimesTable($conn) {
+        $create_table = "CREATE TABLE IF NOT EXISTS schedule_reschedule_allowed_times (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            schedule_id INT NOT NULL,
+            allowed_date DATE NOT NULL,
+            allowed_time TIME NOT NULL,
+            UNIQUE KEY uq_schedule_allowed_time (schedule_id, allowed_date, allowed_time),
+            INDEX idx_schedule_allowed_times_date (schedule_id, allowed_date)
+        )";
+        return mysqli_query($conn, $create_table);
     }
 }
 

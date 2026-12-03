@@ -8,6 +8,62 @@ if (!isset($_SESSION['user_id']) || ($_SESSION['role'] !== 'Admin' && $_SESSION[
     exit();
 }
 
+if (array_key_exists('busy_times_date', $_GET)) {
+    header('Content-Type: application/json; charset=utf-8');
+    $busyTimesDate = $_GET['busy_times_date'];
+    $parsedBusyDate = is_string($busyTimesDate) ? DateTime::createFromFormat('!Y-m-d', $busyTimesDate) : false;
+    $busyDateErrors = DateTime::getLastErrors();
+    $validBusyDate = $parsedBusyDate
+        && $parsedBusyDate->format('Y-m-d') === $busyTimesDate
+        && ($busyDateErrors === false
+            || ($busyDateErrors['warning_count'] === 0 && $busyDateErrors['error_count'] === 0));
+    if (!$validBusyDate) {
+        http_response_code(400);
+        echo json_encode(['error' => 'Invalid schedule date.']);
+        exit();
+    }
+
+    $busyTimesStmt = $conn->prepare("SELECT category,
+            TIME_FORMAT(schedule_time, '%H:%i') AS schedule_time,
+            COALESCE(appointment_type, 'Check-up') AS appointment_type,
+            COALESCE(service_type, '') AS service_type,
+            dose_number
+        FROM schedules
+        WHERE schedule_date = ?
+          AND LOWER(TRIM(status)) IN ('pending', 'approved', 'rescheduled', 'reschedule requested')
+        ORDER BY schedule_time");
+    if (!$busyTimesStmt) {
+        error_log('Unable to prepare unavailable schedule times: ' . $conn->error);
+        http_response_code(500);
+        echo json_encode(['error' => 'Unable to load unavailable schedule times.']);
+        exit();
+    }
+
+    $busyTimesStmt->bind_param('s', $busyTimesDate);
+    if (!$busyTimesStmt->execute()) {
+        error_log('Unable to load unavailable schedule times: ' . $busyTimesStmt->error);
+        $busyTimesStmt->close();
+        http_response_code(500);
+        echo json_encode(['error' => 'Unable to load unavailable schedule times.']);
+        exit();
+    }
+
+    $busyTimesResult = $busyTimesStmt->get_result();
+    $busyTimes = [];
+    while ($busyTime = $busyTimesResult->fetch_assoc()) {
+        $busyTimes[] = [
+            'category' => $busyTime['category'],
+            'time' => $busyTime['schedule_time'],
+            'appointment_type' => $busyTime['appointment_type'],
+            'service_type' => $busyTime['service_type'],
+            'dose_number' => $busyTime['dose_number'] !== null ? (int) $busyTime['dose_number'] : null,
+        ];
+    }
+    $busyTimesStmt->close();
+    echo json_encode(['times' => $busyTimes]);
+    exit();
+}
+
 if (!ensureRescheduleRequestsTable($conn)) {
     die("Unable to prepare reschedule requests: " . mysqli_error($conn));
 }
@@ -36,6 +92,12 @@ if ($scheduleDoseColumn->num_rows === 0 && !$conn->query(
 }
 if (!ensureRescheduleAllowedDateColumn($conn)) {
     die("Unable to add allowed reschedule date to schedules: " . $conn->error);
+}
+if (!ensureScheduleRescheduleAllowedDatesTable($conn)) {
+    die("Unable to prepare allowed reschedule dates: " . $conn->error);
+}
+if (!ensureScheduleRescheduleAllowedTimesTable($conn)) {
+    die("Unable to prepare allowed reschedule times: " . $conn->error);
 }
 
 $scheduleChangeApprovalTable = "CREATE TABLE IF NOT EXISTS schedule_change_approvals (
@@ -474,8 +536,77 @@ $schedulePatientLinkReady = $patientLinkColumn && mysqli_num_rows($patientLinkCo
 if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch'])) {
     $category = is_string($_POST['category'] ?? null) ? trim($_POST['category']) : '';
     $schedule_date = trim((string) ($_POST['schedule_date'] ?? ''));
-    $reschedule_allowed_date_input = trim((string) ($_POST['reschedule_allowed_date'] ?? ''));
-    $reschedule_allowed_date = $reschedule_allowed_date_input !== '' ? $reschedule_allowed_date_input : null;
+    $allowed_slots_input = $_POST['reschedule_allowed_slots'] ?? [];
+    $legacy_allowed_dates_input = $_POST['reschedule_allowed_dates'] ?? [];
+    if (!array_key_exists('reschedule_allowed_slots', $_POST)
+        && !array_key_exists('reschedule_allowed_dates', $_POST)
+        && isset($_POST['reschedule_allowed_date'])
+        && is_string($_POST['reschedule_allowed_date'])
+        && trim($_POST['reschedule_allowed_date']) !== '') {
+        $legacy_allowed_dates_input = [trim($_POST['reschedule_allowed_date'])];
+    }
+    $reschedule_allowed_dates = [];
+    $reschedule_allowed_slots = [];
+    $validRescheduleAllowedDates = is_array($allowed_slots_input) && is_array($legacy_allowed_dates_input);
+    if ($validRescheduleAllowedDates) {
+        foreach ($allowed_slots_input as $allowed_slot_input) {
+            if (!is_array($allowed_slot_input)
+                || !is_string($allowed_slot_input['date'] ?? null)
+                || !is_string($allowed_slot_input['time'] ?? null)) {
+                $validRescheduleAllowedDates = false;
+                break;
+            }
+            $allowed_date = trim($allowed_slot_input['date']);
+            $allowed_time = trim($allowed_slot_input['time']);
+            $parsed_allowed_date = DateTime::createFromFormat('!Y-m-d', $allowed_date);
+            $allowed_date_errors = DateTime::getLastErrors();
+            $parsed_allowed_time = DateTime::createFromFormat('!H:i', $allowed_time);
+            $allowed_time_errors = DateTime::getLastErrors();
+            if (!$parsed_allowed_date || $parsed_allowed_date->format('Y-m-d') !== $allowed_date
+                || $allowed_date < date('Y-m-d')
+                || ($allowed_date_errors !== false
+                    && ($allowed_date_errors['warning_count'] > 0 || $allowed_date_errors['error_count'] > 0))
+                || !$parsed_allowed_time || $parsed_allowed_time->format('H:i') !== $allowed_time
+                || ($allowed_time_errors !== false
+                    && ($allowed_time_errors['warning_count'] > 0 || $allowed_time_errors['error_count'] > 0))) {
+                $validRescheduleAllowedDates = false;
+                break;
+            }
+            $reschedule_allowed_dates[] = $allowed_date;
+            $reschedule_allowed_slots[] = [
+                'date' => $allowed_date,
+                'time' => $parsed_allowed_time->format('H:i:s'),
+            ];
+        }
+        foreach ($legacy_allowed_dates_input as $allowed_date_input) {
+            if (!is_string($allowed_date_input)) {
+                $validRescheduleAllowedDates = false;
+                break;
+            }
+            $allowed_date = trim($allowed_date_input);
+            $parsed_allowed_date = DateTime::createFromFormat('!Y-m-d', $allowed_date);
+            $allowed_date_errors = DateTime::getLastErrors();
+            if (!$parsed_allowed_date || $parsed_allowed_date->format('Y-m-d') !== $allowed_date
+                || $allowed_date < date('Y-m-d')
+                || ($allowed_date_errors !== false
+                    && ($allowed_date_errors['warning_count'] > 0 || $allowed_date_errors['error_count'] > 0))) {
+                $validRescheduleAllowedDates = false;
+                break;
+            }
+            $reschedule_allowed_dates[] = $allowed_date;
+        }
+    }
+    $reschedule_allowed_dates = array_values(array_unique($reschedule_allowed_dates));
+    sort($reschedule_allowed_dates);
+    $unique_allowed_slots = [];
+    foreach ($reschedule_allowed_slots as $allowed_slot) {
+        $unique_allowed_slots[$allowed_slot['date'] . ' ' . $allowed_slot['time']] = $allowed_slot;
+    }
+    $reschedule_allowed_slots = array_values($unique_allowed_slots);
+    usort($reschedule_allowed_slots, static function ($first, $second) {
+        return [$first['date'], $first['time']] <=> [$second['date'], $second['time']];
+    });
+    $reschedule_allowed_date = $reschedule_allowed_dates[0] ?? null;
     $schedule_time = trim((string) ($_POST['schedule_time'] ?? ''));
     $schedule_end_time = trim((string) ($_POST['schedule_end_time'] ?? ''));
     $appointment_type = is_string($_POST['appointment_type'] ?? null) ? trim($_POST['appointment_type']) : '';
@@ -503,16 +634,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
     $endTimeErrors = DateTime::getLastErrors();
     $validDate = $parsedDate && $parsedDate->format('Y-m-d') === $schedule_date
         && ($dateErrors === false || ($dateErrors['warning_count'] === 0 && $dateErrors['error_count'] === 0));
-    $parsedAllowedDate = $reschedule_allowed_date === null
-        ? null
-        : DateTime::createFromFormat('!Y-m-d', $reschedule_allowed_date);
-    $allowedDateErrors = $reschedule_allowed_date === null ? false : DateTime::getLastErrors();
-    $validRescheduleAllowedDate = $reschedule_allowed_date === null
-        || ($parsedAllowedDate
-            && $parsedAllowedDate->format('Y-m-d') === $reschedule_allowed_date
-            && $reschedule_allowed_date >= date('Y-m-d')
-            && ($allowedDateErrors === false
-                || ($allowedDateErrors['warning_count'] === 0 && $allowedDateErrors['error_count'] === 0)));
     $validTime = $parsedTime && $parsedTime->format('H:i') === $schedule_time
         && ($timeErrors === false || ($timeErrors['warning_count'] === 0 && $timeErrors['error_count'] === 0));
     $validEndTime = $parsedEndTime && $parsedEndTime->format('H:i') === $schedule_end_time
@@ -520,12 +641,14 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
     $startMinute = $validTime ? ((int) $parsedTime->format('H')) * 60 + (int) $parsedTime->format('i') : 0;
     $endMinute = $validEndTime ? ((int) $parsedEndTime->format('H')) * 60 + (int) $parsedEndTime->format('i') : 0;
 
-    if (!in_array($category, ['Child', 'Maternal'], true) || !$validDate || !$validRescheduleAllowedDate
+    if (!in_array($category, ['Child', 'Maternal'], true) || !$validDate || !$validRescheduleAllowedDates
         || !$validTime || !$validEndTime
+        || $startMinute < 7 * 60 || $endMinute > 17 * 60
+        || ($startMinute - 7 * 60) % 20 !== 0
         || $endMinute <= $startMinute
         || !$validAppointmentType || !$validServiceType || !$validDoseNumber || strlen($service_type) > 255
         || !is_array($patient_ids) || !$patient_ids) {
-        $message = "Error: Please select a valid category, date, start and end time (end must be later than start), service type, and at least one patient.";
+        $message = "Error: Schedule time must be between 7:00 AM and 5:00 PM, with the end time later than the start. Check the other schedule details and patient selection.";
     } elseif (!$schedulePatientLinkReady) {
         $message = "Run database_maternal_schedule_links.sql in phpMyAdmin before creating schedules.";
     } else {
@@ -551,16 +674,22 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
                 (category, appointment_type, patient_id, patient_name, schedule_date, reschedule_allowed_date,
                     schedule_time, service_type, dose_number, notes, status)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            $allowedDateStmt = $conn->prepare("INSERT INTO schedule_reschedule_allowed_dates (schedule_id, allowed_date)
+                VALUES (?, ?)");
+            $allowedTimeStmt = $conn->prepare("INSERT INTO schedule_reschedule_allowed_times
+                (schedule_id, allowed_date, allowed_time) VALUES (?, ?, ?)");
             $patientQuery = $category === 'Child'
                 ? "SELECT child_name AS full_name FROM children WHERE id = ? LIMIT 1"
                 : "SELECT CONCAT(client_fname, ' ', client_lname) AS full_name FROM maternal_registration WHERE id = ? LIMIT 1";
             $patientStmt = $conn->prepare($patientQuery);
 
-            if (!$busyStmt || !$insertStmt || !$patientStmt) {
+            if (!$busyStmt || !$insertStmt || !$allowedDateStmt || !$allowedTimeStmt || !$patientStmt) {
                 $prepareError = $conn->error;
                 $conn->rollback();
                 if ($busyStmt) $busyStmt->close();
                 if ($insertStmt) $insertStmt->close();
+                if ($allowedDateStmt) $allowedDateStmt->close();
+                if ($allowedTimeStmt) $allowedTimeStmt->close();
                 if ($patientStmt) $patientStmt->close();
                 error_log('Unable to prepare batch schedule: ' . $prepareError);
                 $message = "Unable to prepare the schedules. Please try again.";
@@ -570,6 +699,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
                     $queryError = $busyStmt->error;
                     $busyStmt->close();
                     $insertStmt->close();
+                    $allowedDateStmt->close();
+                    $allowedTimeStmt->close();
                     $patientStmt->close();
                     $conn->rollback();
                     error_log('Unable to check existing appointment times: ' . $queryError);
@@ -585,7 +716,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
                     $assignedTimes = [];
                     $success = true;
                     $failureMessage = '';
-                    $slotIntervalMinutes = 30;
+                    $slotIntervalMinutes = 20;
 
                     foreach ($patient_ids as $patient_id) {
                         $patientStmt->bind_param('i', $patient_id);
@@ -618,7 +749,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
                         }
 
                         if ($slotMinute + $slotIntervalMinutes > $endMinute || $slotMinute >= 1440) {
-                            $failureMessage = 'There is not enough time before the selected end time to assign every patient a 30-minute appointment slot. No schedules were created.';
+                            $failureMessage = 'There is not enough time before the selected end time to assign every patient a 20-minute appointment slot. No schedules were created.';
                             $success = false;
                             break;
                         }
@@ -646,9 +777,34 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
                             break;
                         }
 
+                        $new_schedule_id = $conn->insert_id;
+                        foreach ($reschedule_allowed_dates as $allowed_date) {
+                            $allowedDateStmt->bind_param('is', $new_schedule_id, $allowed_date);
+                            if (!$allowedDateStmt->execute()) {
+                                $failureMessage = 'Unable to save allowed reschedule dates. No schedules were created.';
+                                error_log('Unable to save allowed reschedule date: ' . $allowedDateStmt->error);
+                                $success = false;
+                                break 2;
+                            }
+                        }
+                        foreach ($reschedule_allowed_slots as $allowed_slot) {
+                            $allowedTimeStmt->bind_param(
+                                'iss',
+                                $new_schedule_id,
+                                $allowed_slot['date'],
+                                $allowed_slot['time']
+                            );
+                            if (!$allowedTimeStmt->execute()) {
+                                $failureMessage = 'Unable to save allowed reschedule times. No schedules were created.';
+                                error_log('Unable to save allowed reschedule time: ' . $allowedTimeStmt->error);
+                                $success = false;
+                                break 2;
+                            }
+                        }
+
                         $busyTimes[] = $slotMinute;
                         $assignedTimes[] = [
-                            'id' => $conn->insert_id,
+                            'id' => $new_schedule_id,
                             'patient_name' => $patient_name,
                             'time' => $slotTime
                         ];
@@ -656,6 +812,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
 
                     $patientStmt->close();
                     $insertStmt->close();
+                    $allowedDateStmt->close();
+                    $allowedTimeStmt->close();
 
                     if (!$success) {
                         $conn->rollback();
@@ -686,7 +844,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['add_schedule_batch']))
                                 'new_schedule'
                             );
                         }
-                        $message = "Successfully created 30-minute appointment slots for " . count($assignedTimes) . " patient(s).";
+                        $message = "Successfully created 20-minute appointment slots for " . count($assignedTimes) . " patient(s).";
                     }
                 }
             }
@@ -2161,19 +2319,43 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
             </div>
             <div class="form-group">
                 <label>Schedule Date</label>
-                <input type="date" name="schedule_date" value="<?= date('Y-m-d') ?>" required>
+                <input type="date" name="schedule_date" id="batch_schedule_date" value="<?= date('Y-m-d') ?>" required>
             </div>
             <div class="form-group">
-                <label>User Reschedule Date (Optional)</label>
-                <input type="date" name="reschedule_allowed_date" min="<?= date('Y-m-d') ?>">
+                <label for="allowedRescheduleDateInput">User Reschedule Date and Time Options (Optional)</label>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <input type="date" id="allowedRescheduleDateInput" min="<?= date('Y-m-d') ?>">
+                    <input type="time" id="allowedRescheduleTimeInput">
+                    <button type="button" class="btn-add" id="addAllowedRescheduleDateButton"
+                        onclick="addAllowedRescheduleSlot()" disabled
+                        style="width:auto; margin:0; white-space:nowrap;">Add option</button>
+                </div>
+                <small>Add each date and time users may request. Leave empty to allow any date and time.</small>
+                <div id="allowedRescheduleDateList" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;"></div>
+                <div id="allowedRescheduleDateInputs"></div>
             </div>
             <div class="form-group">
-                <label>Schedule Time</label>
-                <input type="time" name="schedule_time" value="08:00" required>
+                <label for="batch_schedule_time">Schedule Time (7:00 AM-4:40 PM)</label>
+                <select name="schedule_time" id="batch_schedule_time" required disabled>
+                    <?php for ($timeOptionMinute = 7 * 60; $timeOptionMinute < 17 * 60; $timeOptionMinute += 20): ?>
+                        <?php $timeOptionValue = sprintf('%02d:%02d', intdiv($timeOptionMinute, 60), $timeOptionMinute % 60); ?>
+                        <option value="<?= $timeOptionValue ?>"
+                            data-label="<?= date('h:i A', strtotime($timeOptionValue)) ?>"
+                            <?= $timeOptionValue === '08:00' ? 'selected' : '' ?>>
+                            <?= date('h:i A', strtotime($timeOptionValue)) ?>
+                        </option>
+                    <?php endfor; ?>
+                </select>
+                <small id="batchBusyTimeStatus" aria-live="polite"
+                    style="display:block; white-space:normal; line-height:1.4;">Checking unavailable times...</small>
+                <small>20-minute slots; each appointment must finish by 5:00 PM.</small>
+                <button type="button" id="retryBusyTimesButton" onclick="loadBusyScheduleTimes()"
+                    hidden style="margin-top:4px;padding:4px 8px;">Retry availability check</button>
             </div>
             <div class="form-group">
-                <label>Appointment End Time</label>
-                <input type="time" name="schedule_end_time" value="17:00" required>
+                <label for="batch_schedule_end_time">Appointment End Time (up to 5:00 PM)</label>
+                <input type="time" name="schedule_end_time" id="batch_schedule_end_time"
+                    value="17:00" min="07:20" max="17:00" required>
                 <small></small>
             </div>
             <div class="form-group">
@@ -2217,11 +2399,16 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
                 </select>
             </div>
             <div class="form-group">
-                <label>Select Patients for this Schedule Date & Service</label>
-                <div class="patient-checklist-box" id="patientChecklistContainer">
+                <label for="batchPatientSearch">Search and select patients</label>
+                <input type="search" id="batchPatientSearch" placeholder="Type a patient name to search..."
+                    autocomplete="off">
+                <small id="batchPatientSelectionCount" aria-live="polite">No patients selected</small>
+                <div class="patient-checklist-box" id="patientChecklistContainer"
+                    style="max-height:180px; overflow-y:auto; display:none;">
                     <?php if ($result_infants && $result_infants->num_rows > 0): ?>
                         <?php while($p = $result_infants->fetch_assoc()): ?>
-                            <div class="patient-checkbox-item patient-item-row" data-category="Child">
+                            <div class="patient-checkbox-item patient-item-row" data-category="Child"
+                                data-patient-name="<?= htmlspecialchars($p['full_name'] ?? 'Unnamed Child', ENT_QUOTES, 'UTF-8') ?>">
                                 <input type="checkbox" name="patient_ids[]" value="<?= $p['id'] ?>" id="pat_child_<?= $p['id'] ?>">
                                 <label for="pat_child_<?= $p['id'] ?>" style="display:inline; margin:0; text-transform:none; cursor:pointer;">
                                     <?= htmlspecialchars($p['full_name'] ?? 'Unnamed Child', ENT_QUOTES, 'UTF-8') ?>
@@ -2233,7 +2420,9 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
 
                     <?php if ($result_maternal_patients && $result_maternal_patients->num_rows > 0): ?>
                         <?php while($p = $result_maternal_patients->fetch_assoc()): ?>
-                            <div class="patient-checkbox-item patient-item-row" data-category="Maternal" style="display:none;">
+                            <div class="patient-checkbox-item patient-item-row" data-category="Maternal"
+                                data-patient-name="<?= htmlspecialchars($p['full_name'] ?? 'Unnamed Mother', ENT_QUOTES, 'UTF-8') ?>"
+                                style="display:none;">
                                 <input type="checkbox" name="patient_ids[]" value="<?= $p['id'] ?>" id="pat_mat_<?= $p['id'] ?>">
                                 <label for="pat_mat_<?= $p['id'] ?>" style="display:inline; margin:0; text-transform:none; cursor:pointer;">
                                     <?= htmlspecialchars($p['full_name'] ?? 'Unnamed Mother', ENT_QUOTES, 'UTF-8') ?>
@@ -2246,13 +2435,15 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
                             </div>
                         <?php endwhile; ?>
                     <?php endif; ?>
+                    <small id="batchPatientNoResults" style="display:none; padding:8px;">No patients match your search.</small>
                 </div>
             </div>
             <div class="form-group">
                 <label>Notes / Remarks</label>
                 <textarea name="notes" rows="2" placeholder="Optional notes..."></textarea>
             </div>
-            <button type="submit" name="add_schedule_batch" class="btn-submit">Save Batch Schedule</button>
+            <button type="submit" name="add_schedule_batch" id="batchScheduleSubmitButton"
+                class="btn-submit" disabled>Save Batch Schedule</button>
         </form>
     </div>
 </div>
@@ -2405,6 +2596,112 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
 
 <script>
     const scheduleVaccineDoseCounts = <?= json_encode($scheduleVaccineDoseCounts, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+    const allowedRescheduleSlots = new Set();
+    let busyTimeRequestNumber = 0;
+
+    function scheduleTimeToMinutes(timeValue) {
+        const [hours, minutes] = timeValue.split(':').map(Number);
+        return hours * 60 + minutes;
+    }
+
+    function loadBusyScheduleTimes() {
+        const dateInput = document.getElementById('batch_schedule_date');
+        const timeSelect = document.getElementById('batch_schedule_time');
+        const status = document.getElementById('batchBusyTimeStatus');
+        const retryButton = document.getElementById('retryBusyTimesButton');
+        const submitButton = document.getElementById('batchScheduleSubmitButton');
+        const requestNumber = ++busyTimeRequestNumber;
+
+        timeSelect.disabled = true;
+        submitButton.disabled = true;
+        retryButton.hidden = true;
+        status.style.display = 'block';
+        if (!dateInput.value) {
+            status.textContent = 'Choose a schedule date to check unavailable times.';
+            return;
+        }
+
+        status.textContent = 'Checking unavailable times...';
+        fetch('schedule_management.php?busy_times_date=' + encodeURIComponent(dateInput.value), {
+            headers: { Accept: 'application/json' }
+        })
+            .then(response => {
+                if (!response.ok) {
+                    throw new Error('Availability request failed with status ' + response.status);
+                }
+                return response.json();
+            })
+            .then(data => {
+                if (requestNumber !== busyTimeRequestNumber) return;
+                if (!data || !Array.isArray(data.times) || !data.times.every(schedule =>
+                    schedule && typeof schedule.category === 'string'
+                    && typeof schedule.time === 'string' && /^\d{2}:\d{2}$/.test(schedule.time)
+                    && typeof schedule.appointment_type === 'string'
+                    && typeof schedule.service_type === 'string'
+                )) {
+                    throw new Error('Availability response has an invalid format.');
+                }
+
+                const busyMinutes = data.times.map(schedule => scheduleTimeToMinutes(schedule.time));
+                const availableOptions = [];
+                let firstAvailableOption = null;
+                let scheduledOptionCount = 0;
+                const currentTime = timeSelect.value;
+                const currentTimeUnavailable = busyMinutes.some(busyMinute =>
+                    Math.abs(scheduleTimeToMinutes(currentTime) - busyMinute) < 20
+                );
+
+                Array.from(timeSelect.options).forEach(option => {
+                    const overlappingSchedules = data.times.filter(schedule =>
+                        Math.abs(scheduleTimeToMinutes(option.value) - scheduleTimeToMinutes(schedule.time)) < 20
+                    );
+                    const hasScheduledAppointment = overlappingSchedules.length > 0;
+                    const appointmentLabels = [...new Set(overlappingSchedules.map(schedule => {
+                        const appointment = schedule.service_type
+                            ? schedule.appointment_type + ': ' + schedule.service_type
+                            : schedule.appointment_type;
+                        const category = schedule.category || 'Schedule';
+                        return category + ' - ' + appointment + (Number(schedule.dose_number) > 0
+                            ? ' (Dose ' + schedule.dose_number + ')'
+                            : '');
+                    }))];
+
+                    option.disabled = hasScheduledAppointment;
+                    option.textContent = option.dataset.label + (hasScheduledAppointment
+                        ? ' - ' + appointmentLabels.join('; ')
+                        : '');
+                    if (hasScheduledAppointment) {
+                        scheduledOptionCount++;
+                    } else {
+                        availableOptions.push(option);
+                        if (!firstAvailableOption) firstAvailableOption = option;
+                    }
+                });
+
+                timeSelect.disabled = !firstAvailableOption;
+                submitButton.disabled = !firstAvailableOption;
+                if (!firstAvailableOption) {
+                    status.textContent = 'No schedule times are available for this date.';
+                    status.style.display = 'block';
+                    return;
+                }
+                if (currentTimeUnavailable) {
+                    const selectedTimeMinutes = scheduleTimeToMinutes(currentTime);
+                    const nextAvailableOption = availableOptions.find(option =>
+                        scheduleTimeToMinutes(option.value) >= selectedTimeMinutes
+                    ) || firstAvailableOption;
+                    timeSelect.value = nextAvailableOption.value;
+                }
+                status.textContent = scheduledOptionCount ? '' : 'All times are available for this date.';
+                status.style.display = scheduledOptionCount > 0 ? 'none' : 'block';
+            })
+            .catch(error => {
+                if (requestNumber !== busyTimeRequestNumber) return;
+                console.error('Unable to check unavailable schedule times:', error);
+                status.textContent = 'Could not load unavailable times. Retry the check before saving.';
+                retryButton.hidden = false;
+            });
+    }
 
     function openTab(evt, tabName) {
         const contents = document.querySelectorAll('.tab-content');
@@ -2428,20 +2725,108 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
         if (targetBtn) targetBtn.classList.add('active');
     }
 
+    function renderAllowedRescheduleDates() {
+        const dateList = document.getElementById('allowedRescheduleDateList');
+        const dateInputs = document.getElementById('allowedRescheduleDateInputs');
+        dateList.replaceChildren();
+        dateInputs.replaceChildren();
+
+        Array.from(allowedRescheduleSlots).sort().forEach((dateTimeValue, index) => {
+            const [dateValue, timeValue] = dateTimeValue.split('|');
+            const [year, month, day] = dateValue.split('-').map(Number);
+            const [hours, minutes] = timeValue.split(':').map(Number);
+            const formattedDate = new Date(year, month - 1, day).toLocaleDateString('en-US', {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric'
+            });
+            const formattedTime = new Date(2000, 0, 1, hours, minutes).toLocaleTimeString('en-US', {
+                hour: 'numeric',
+                minute: '2-digit'
+            });
+            const dateChip = document.createElement('span');
+            dateChip.style.cssText = 'display:inline-flex;align-items:center;gap:6px;padding:4px 8px;background:#e8f5e9;border-radius:14px;font-size:12px;';
+            dateChip.textContent = formattedDate + ' at ' + formattedTime;
+
+            const removeButton = document.createElement('button');
+            removeButton.type = 'button';
+            removeButton.textContent = '×';
+            removeButton.setAttribute('aria-label', 'Remove ' + formattedDate + ' at ' + formattedTime);
+            removeButton.style.cssText = 'border:0;background:none;color:#b91c1c;cursor:pointer;padding:0 2px;';
+            removeButton.addEventListener('click', () => {
+                allowedRescheduleSlots.delete(dateTimeValue);
+                renderAllowedRescheduleDates();
+                document.getElementById('allowedRescheduleDateInput').dispatchEvent(new Event('input'));
+                document.getElementById('allowedRescheduleTimeInput').dispatchEvent(new Event('input'));
+            });
+            dateChip.appendChild(removeButton);
+            dateList.appendChild(dateChip);
+
+            const hiddenDateInput = document.createElement('input');
+            hiddenDateInput.type = 'hidden';
+            hiddenDateInput.name = `reschedule_allowed_slots[${index}][date]`;
+            hiddenDateInput.value = dateValue;
+            dateInputs.appendChild(hiddenDateInput);
+
+            const hiddenTimeInput = document.createElement('input');
+            hiddenTimeInput.type = 'hidden';
+            hiddenTimeInput.name = `reschedule_allowed_slots[${index}][time]`;
+            hiddenTimeInput.value = timeValue;
+            dateInputs.appendChild(hiddenTimeInput);
+        });
+    }
+
+    function addAllowedRescheduleSlot() {
+        const dateInput = document.getElementById('allowedRescheduleDateInput');
+        const timeInput = document.getElementById('allowedRescheduleTimeInput');
+        const dateTimeValue = dateInput.value + '|' + timeInput.value;
+        if (!dateInput.value || !timeInput.value || allowedRescheduleSlots.has(dateTimeValue)) return;
+        allowedRescheduleSlots.add(dateTimeValue);
+        timeInput.value = '';
+        dateInput.dispatchEvent(new Event('input'));
+        timeInput.dispatchEvent(new Event('input'));
+        renderAllowedRescheduleDates();
+    }
+
+    function updateBatchPatientSearch() {
+        const searchInput = document.getElementById('batchPatientSearch');
+        const results = document.getElementById('patientChecklistContainer');
+        const noResults = document.getElementById('batchPatientNoResults');
+        const selectionCount = document.getElementById('batchPatientSelectionCount');
+        const selectedCategory = document.getElementById('batch_category').value;
+        const query = searchInput.value.trim().toLocaleLowerCase();
+        let visibleCount = 0;
+        let selectedCount = 0;
+
+        document.querySelectorAll('.patient-item-row').forEach(item => {
+            const checkbox = item.querySelector('input[type="checkbox"]');
+            const matches = query !== ''
+                && item.dataset.category === selectedCategory
+                && (item.dataset.patientName || '').toLocaleLowerCase().includes(query);
+            item.style.display = matches ? 'flex' : 'none';
+            if (matches) visibleCount++;
+            if (checkbox && checkbox.checked) selectedCount++;
+        });
+
+        results.style.display = query ? 'block' : 'none';
+        noResults.style.display = query && visibleCount === 0 ? 'block' : 'none';
+        selectionCount.textContent = selectedCount === 1
+            ? '1 patient selected'
+            : selectedCount + ' patients selected';
+    }
+
     function filterPatientsByCategory() {
         const selectedCategory = document.getElementById('batch_category').value;
         const items = document.querySelectorAll('.patient-item-row');
         
         items.forEach(item => {
             const cat = item.getAttribute('data-category');
-            if (cat === selectedCategory) {
-                item.style.display = 'flex';
-            } else {
-                item.style.display = 'none';
+            if (cat !== selectedCategory) {
                 const checkbox = item.querySelector('input[type="checkbox"]');
-                if(checkbox) checkbox.checked = false;
+                if (checkbox) checkbox.checked = false;
             }
         });
+        updateBatchPatientSearch();
     }
 
     function updateServiceTypeOptions() {
@@ -2534,6 +2919,23 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
     window.addEventListener('DOMContentLoaded', () => {
         filterPatientsByCategory();
         updateServiceTypeOptions();
+
+        document.getElementById('batchPatientSearch').addEventListener('input', updateBatchPatientSearch);
+        document.getElementById('patientChecklistContainer').addEventListener('change', updateBatchPatientSearch);
+        const allowedDateInput = document.getElementById('allowedRescheduleDateInput');
+        const allowedTimeInput = document.getElementById('allowedRescheduleTimeInput');
+        const addAllowedDateButton = document.getElementById('addAllowedRescheduleDateButton');
+        const updateAllowedSlotButton = () => {
+            const dateTimeValue = allowedDateInput.value + '|' + allowedTimeInput.value;
+            addAllowedDateButton.disabled = !allowedDateInput.value || !allowedTimeInput.value
+                || allowedRescheduleSlots.has(dateTimeValue);
+        };
+        allowedDateInput.addEventListener('input', updateAllowedSlotButton);
+        allowedTimeInput.addEventListener('input', updateAllowedSlotButton);
+
+        const scheduleDateInput = document.getElementById('batch_schedule_date');
+        scheduleDateInput.addEventListener('change', loadBusyScheduleTimes);
+        loadBusyScheduleTimes();
 
         const main = document.getElementById('main');
         const sidebar = document.getElementById('mainSidebar') || document.getElementById('mySidenav');
