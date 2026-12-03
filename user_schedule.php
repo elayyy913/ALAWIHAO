@@ -11,6 +11,16 @@ if (!isset($_SESSION['user_id'])) {
 $user_id = $_SESSION['user_id'];
 $message = "";
 
+if (!ensureRescheduleAllowedDateColumn($conn)) {
+    die("Unable to prepare allowed reschedule dates: " . mysqli_error($conn));
+}
+if (!ensureScheduleRescheduleAllowedDatesTable($conn)) {
+    die("Unable to prepare allowed reschedule dates: " . mysqli_error($conn));
+}
+if (!ensureScheduleRescheduleAllowedTimesTable($conn)) {
+    die("Unable to prepare allowed reschedule times: " . mysqli_error($conn));
+}
+
 // Handle cancellation of the signed-in user's pending reschedule request.
 if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['cancel_reschedule'])) {
     if (!ensureRescheduleRequestsTable($conn)) {
@@ -18,8 +28,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['cancel_reschedule']))
     }
 
     $request_id = filter_var($_POST['reschedule_request_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-    if (!$request_id) {
-        $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Hindi valid ang reschedule request.</div>";
+    $cancellation_reason = trim((string) ($_POST['cancellation_reason'] ?? ''));
+    if (!$request_id || $cancellation_reason === '') {
+        $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Maglagay ng dahilan bago kanselahin ang reschedule request.</div>";
     } elseif (!$conn->begin_transaction()) {
         $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Hindi masimulan ang pagkansela: " . htmlspecialchars($conn->error, ENT_QUOTES, 'UTF-8') . "</div>";
     } else {
@@ -59,14 +70,14 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['cancel_reschedule']))
                     $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Hindi na maaaring kanselahin ang request na ito. Maaaring naproseso na ito.</div>";
                 } else {
                     $cancel_stmt = $conn->prepare("UPDATE schedule_reschedule_requests
-                        SET status = 'Cancelled'
+                        SET status = 'Cancelled', cancellation_reason = ?
                         WHERE id = ? AND requester_id = ? AND LOWER(status) = 'pending'");
                     if (!$cancel_stmt) {
                         $cancel_error = $conn->error;
                         $conn->rollback();
                         $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Hindi maihanda ang pagkansela: " . htmlspecialchars($cancel_error, ENT_QUOTES, 'UTF-8') . "</div>";
                     } else {
-                        $cancel_stmt->bind_param("ii", $request_id, $user_id);
+                        $cancel_stmt->bind_param("sii", $cancellation_reason, $request_id, $user_id);
                         $cancelled = $cancel_stmt->execute() && $cancel_stmt->affected_rows === 1;
                         $cancel_error = $cancel_stmt->error;
                         $cancel_stmt->close();
@@ -76,6 +87,18 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['cancel_reschedule']))
                             $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Hindi nakansela ang request: " . htmlspecialchars($cancel_error ?: 'Maaaring naproseso na ito.', ENT_QUOTES, 'UTF-8') . "</div>";
                         } else {
                             $schedule_id = (int) $request['schedule_id'];
+                            $logCancellation = function () use ($conn, $user_id, $request_id, $schedule_id) {
+                                $requester_name = trim($_SESSION['name'] ?? $_SESSION['username'] ?? 'User');
+                                if (!logActivity(
+                                    $conn,
+                                    $requester_name,
+                                    'User',
+                                    "Cancelled reschedule request ID {$request_id} for schedule ID {$schedule_id}.",
+                                    $user_id
+                                )) {
+                                    error_log("Unable to log cancellation of reschedule request ID {$request_id}.");
+                                }
+                            };
                             $remaining_stmt = $conn->prepare("SELECT COUNT(*) AS pending_count
                                 FROM schedule_reschedule_requests
                                 WHERE schedule_id = ? AND LOWER(status) = 'pending'");
@@ -110,6 +133,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['cancel_reschedule']))
                                             } else {
                                                 $status_stmt->close();
                                                 if ($conn->commit()) {
+                                                    $logCancellation();
                                                     $message = "<div class='alert success'><i class='fa fa-circle-check'></i> Nakansela na ang iyong reschedule request.</div>";
                                                 } else {
                                                     $commit_error = $conn->error;
@@ -119,6 +143,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['cancel_reschedule']))
                                             }
                                         }
                                     } elseif ($conn->commit()) {
+                                        $logCancellation();
                                         $message = "<div class='alert success'><i class='fa fa-circle-check'></i> Nakansela na ang iyong reschedule request.</div>";
                                     } else {
                                         $commit_error = $conn->error;
@@ -146,9 +171,21 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['request_reschedule']))
     $new_time = trim($_POST['new_time'] ?? '');
     $reason = trim($_POST['reason'] ?? '');
     $requester_marker = '[Requester ID: ' . (int) $user_id . ']';
+    $parsedNewDate = DateTime::createFromFormat('!Y-m-d', $new_date);
+    $newDateErrors = DateTime::getLastErrors();
+    $validNewDate = $parsedNewDate && $parsedNewDate->format('Y-m-d') === $new_date
+        && $new_date >= date('Y-m-d')
+        && ($newDateErrors === false
+            || ($newDateErrors['warning_count'] === 0 && $newDateErrors['error_count'] === 0));
+    $parsedNewTime = $new_time === '' ? null : DateTime::createFromFormat('!H:i', $new_time);
+    $newTimeErrors = $new_time === '' ? false : DateTime::getLastErrors();
+    $validNewTime = $new_time === ''
+        || ($parsedNewTime && $parsedNewTime->format('H:i') === $new_time
+            && ($newTimeErrors === false
+                || ($newTimeErrors['warning_count'] === 0 && $newTimeErrors['error_count'] === 0)));
 
     $conn->begin_transaction();
-    $schedule_stmt = $conn->prepare("SELECT s.status, s.schedule_date, s.schedule_time,
+    $schedule_stmt = $conn->prepare("SELECT s.status, s.schedule_date, s.schedule_time, s.reschedule_allowed_date,
             EXISTS (
                 SELECT 1
                 FROM schedule_reschedule_requests previous_request
@@ -157,6 +194,25 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['request_reschedule']))
                   AND TIME_FORMAT(previous_request.requested_time, '%H:%i')
                       = COALESCE(NULLIF(?, ''), TIME_FORMAT(s.schedule_time, '%H:%i'))
             ) AS has_duplicate_reschedule,
+            EXISTS (
+                SELECT 1 FROM schedule_reschedule_allowed_dates allowed_date
+                WHERE allowed_date.schedule_id = s.id
+            ) AS has_exact_allowed_dates,
+            EXISTS (
+                SELECT 1 FROM schedule_reschedule_allowed_dates allowed_date
+                WHERE allowed_date.schedule_id = s.id AND allowed_date.allowed_date = ?
+            ) AS is_exact_allowed_date,
+            EXISTS (
+                SELECT 1 FROM schedule_reschedule_allowed_times allowed_time
+                WHERE allowed_time.schedule_id = s.id AND allowed_time.allowed_date = ?
+            ) AS has_exact_allowed_times,
+            EXISTS (
+                SELECT 1 FROM schedule_reschedule_allowed_times allowed_time
+                WHERE allowed_time.schedule_id = s.id
+                  AND allowed_time.allowed_date = ?
+                  AND TIME_FORMAT(allowed_time.allowed_time, '%H:%i')
+                      = ?
+            ) AS is_exact_allowed_time,
             EXISTS (
                 SELECT 1
                 FROM schedule_reschedule_requests pending_request
@@ -194,7 +250,18 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['request_reschedule']))
         $conn->rollback();
         $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Nabigo ang pag-request: " . htmlspecialchars($conn->error) . "</div>";
     } else {
-        $schedule_stmt->bind_param("ssiii", $new_date, $new_time, $schedule_id, $user_id, $user_id);
+        $schedule_stmt->bind_param(
+            "ssssssiii",
+            $new_date,
+            $new_time,
+            $new_date,
+            $new_date,
+            $new_date,
+            $new_time,
+            $schedule_id,
+            $user_id,
+            $user_id
+        );
         if (!$schedule_stmt->execute()) {
             $schedule_error = $schedule_stmt->error;
             $schedule_stmt->close();
@@ -209,9 +276,26 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['request_reschedule']))
             if (!$schedule) {
                 $conn->rollback();
                 $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Hindi mahanap ang appointment sa iyong account.</div>";
+            } elseif (!$validNewDate || !$validNewTime) {
+                $conn->rollback();
+                $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Pumili ng valid na petsa at oras sa hinaharap.</div>";
             } elseif ((int) $schedule['has_pending_reschedule'] === 1) {
                 $conn->rollback();
                 $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> May nakabinbin ka pang reschedule request para sa appointment na ito.</div>";
+            } elseif ((int) $schedule['has_exact_allowed_dates'] === 1
+                && (int) $schedule['is_exact_allowed_date'] !== 1) {
+                $conn->rollback();
+                $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Pumili ng isa sa mga petsang pinayagan ng health center.</div>";
+            } elseif ((int) $schedule['has_exact_allowed_times'] === 1
+                && (int) $schedule['is_exact_allowed_time'] !== 1) {
+                $conn->rollback();
+                $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Pumili ng oras na itinakda ng health center para sa napiling petsa.</div>";
+            } elseif ((int) $schedule['has_exact_allowed_dates'] !== 1
+                && !empty($schedule['reschedule_allowed_date'])
+                && $new_date < $schedule['reschedule_allowed_date']) {
+                $conn->rollback();
+                $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Maaari kang mag-reschedule simula "
+                    . date('F j, Y', strtotime($schedule['reschedule_allowed_date'])) . ".</div>";
             } elseif ($new_date === $schedule['schedule_date']
                 && $new_time === substr((string) $schedule['schedule_time'], 0, 5)) {
                 $conn->rollback();
@@ -271,13 +355,27 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['request_reschedule']))
                                 . date('F j, Y', strtotime($new_date)) . " at " . date('g:i A', strtotime($new_time)) . ".";
                             $notification = $conn->prepare("INSERT INTO notifications
                                 (user_id, target_role, schedule_id, title, message, type, created_at)
-                                VALUES (0, 'Super Admin', ?, ?, ?, 'reschedule_request', NOW())");
-                            $notification->bind_param("iss", $schedule_id, $title, $notification_message);
-                            $notification->execute();
-                            $notification->close();
+                                VALUES (0, ?, ?, ?, ?, 'reschedule_request', NOW())");
+                            if (!$notification) {
+                                error_log('Unable to prepare reschedule notifications: ' . $conn->error);
+                            } else {
+                                foreach (['Admin', 'Super Admin'] as $target_role) {
+                                    $notification->bind_param(
+                                        "siss",
+                                        $target_role,
+                                        $schedule_id,
+                                        $title,
+                                        $notification_message
+                                    );
+                                    if (!$notification->execute()) {
+                                        error_log('Unable to notify ' . $target_role . ' about reschedule request: ' . $notification->error);
+                                    }
+                                }
+                                $notification->close();
+                            }
                         }
 
-                        $message = "<div class='alert success'><i class='fa fa-check-circle'></i> Tagumpay na naipadala ang iyong request para sa pagbabago ng iskedyul!</div>";
+                        $message = "<div class='alert success'><i class='fa fa-check-circle'></i> Naipasa na ang pagbabago para sa approval ng Admin o Super Admin. Mananatili ang kasalukuyang iskedyul hanggang maaprubahan ito.</div>";
                     } else {
                         $conn->rollback();
                         $message = "<div class='alert error'><i class='fa fa-triangle-exclamation'></i> Nabigo ang pag-request: " . htmlspecialchars($update_error) . "</div>";
@@ -354,7 +452,17 @@ if (count($patient_names) > 0) {
                 NULL AS latest_pending_reschedule_id,
                 NULL AS latest_pending_reschedule_date, NULL AS latest_pending_reschedule_time,
                 0 AS has_approved_current_reschedule";
-    $sched_query = "SELECT s.*{$latest_request_select}
+    $exact_reschedule_dates_select = ",
+        (SELECT GROUP_CONCAT(DATE_FORMAT(allowed_date, '%Y-%m-%d') ORDER BY allowed_date SEPARATOR ',')
+            FROM schedule_reschedule_allowed_dates
+            WHERE schedule_id = s.id) AS exact_reschedule_allowed_dates,
+        (SELECT GROUP_CONCAT(
+                CONCAT(DATE_FORMAT(allowed_date, '%Y-%m-%d'), '|', TIME_FORMAT(allowed_time, '%H:%i'))
+                ORDER BY allowed_date, allowed_time SEPARATOR ','
+            )
+            FROM schedule_reschedule_allowed_times
+            WHERE schedule_id = s.id) AS exact_reschedule_allowed_slots";
+    $sched_query = "SELECT s.*{$latest_request_select}{$exact_reschedule_dates_select}
         FROM schedules s{$latest_request_join}
         WHERE s.patient_name IN ($placeholders)
         ORDER BY s.schedule_date ASC, s.schedule_time ASC";
@@ -769,6 +877,17 @@ foreach ($schedule_categories as $category => $label) {
                             }
                             $appointment_type_label = $row['appointment_type'] ?? 'Check-up';
                             $service_type_label = trim((string) ($row['service_type'] ?? ''));
+                            $exact_allowed_dates = !empty($row['exact_reschedule_allowed_dates'])
+                                ? array_values(array_filter(explode(',', $row['exact_reschedule_allowed_dates'])))
+                                : [];
+                            $exact_allowed_times = [];
+                            if (!empty($row['exact_reschedule_allowed_slots'])) {
+                                foreach (explode(',', $row['exact_reschedule_allowed_slots']) as $allowed_slot) {
+                                    [$allowed_date, $allowed_time] = explode('|', $allowed_slot, 2);
+                                    $exact_allowed_times[$allowed_date][] = $allowed_time;
+                                }
+                            }
+                            $has_exact_allowed_dates = !empty($row['exact_reschedule_allowed_dates']);
                             if (strcasecmp($service_type_label, $appointment_type_label) === 0 || $service_type_label === '') {
                                 $service_type_label = $appointment_type_label === 'Immunization'
                                     ? 'Vaccine details not specified'
@@ -811,30 +930,24 @@ foreach ($schedule_categories as $category => $label) {
                                 $reschedule_approved = $row['display_status'] === 'Reschedule Approved';
                             ?>
                             <div class="status-pill <?= $status_class ?>"><?= $display_status ?></div>
-                            <button class="btn-resched" <?= $request_pending ? 'disabled' : '' ?>
-                                <?php if (!$request_pending): ?>
-                                    onclick="openReschedModal(
-                                        '<?= (int) $row['id'] ?>',
-                                        '<?= htmlspecialchars($row['schedule_date'], ENT_QUOTES) ?>',
-                                        '<?= htmlspecialchars(substr((string) $row['schedule_time'], 0, 5), ENT_QUOTES) ?>',
-                                        '<?= htmlspecialchars($row['patient_name'], ENT_QUOTES) ?>',
-                                        <?= $reschedule_approved ? 'true' : 'false' ?>
-                                    )"
-                                <?php endif; ?>>
+                            <button type="button" class="btn-resched" <?= $request_pending ? 'disabled' : '' ?>
+                                data-schedule-id="<?= (int) $row['id'] ?>"
+                                data-schedule-date="<?= htmlspecialchars($row['schedule_date'], ENT_QUOTES, 'UTF-8') ?>"
+                                data-schedule-time="<?= htmlspecialchars(substr((string) $row['schedule_time'], 0, 5), ENT_QUOTES, 'UTF-8') ?>"
+                                data-patient-name="<?= htmlspecialchars($row['patient_name'], ENT_QUOTES, 'UTF-8') ?>"
+                                data-approved-reschedule="<?= $reschedule_approved ? 'true' : 'false' ?>"
+                                data-has-exact-allowed-dates="<?= $has_exact_allowed_dates ? 'true' : 'false' ?>"
+                                data-allowed-dates="<?= htmlspecialchars(json_encode($exact_allowed_dates), ENT_QUOTES, 'UTF-8') ?>"
+                                data-allowed-times="<?= htmlspecialchars(json_encode($exact_allowed_times), ENT_QUOTES, 'UTF-8') ?>"
+                                data-legacy-min-date="<?= htmlspecialchars((string) ($row['reschedule_allowed_date'] ?? ''), ENT_QUOTES, 'UTF-8') ?>">
                                 <i class="fa fa-calendar-days"></i>
-                                <?= $request_pending ? 'Awaiting review' : ($reschedule_approved ? 'Request Another Resched' : 'Request Resched') ?>
+                                <?= $request_pending ? 'Awaiting review' : ($reschedule_approved ? 'Edit Approved Schedule' : 'Request Resched') ?>
                             </button>
                             <?php if ($request_pending && (int) ($row['latest_pending_reschedule_id'] ?? 0) > 0): ?>
-                                <form method="POST" class="cancel-reschedule-form"
-                                    data-confirm-title="Cancel reschedule request?"
-                                    data-confirm="Are you sure you want to cancel this pending reschedule request?"
-                                    data-confirm-label="Cancel request">
-                                    <input type="hidden" name="reschedule_request_id" value="<?= (int) $row['latest_pending_reschedule_id'] ?>">
-                                    <input type="hidden" name="cancel_reschedule" value="1">
-                                    <button type="submit" class="btn-cancel-resched">
-                                        <i class="fa fa-xmark"></i> Cancel Request
-                                    </button>
-                                </form>
+                                <button type="button" class="btn-cancel-resched"
+                                    data-request-id="<?= (int) $row['latest_pending_reschedule_id'] ?>">
+                                    <i class="fa fa-xmark"></i> Cancel Request
+                                </button>
                             <?php endif; ?>
                         </div>
                         </div>
@@ -935,35 +1048,95 @@ foreach ($schedule_categories as $category => $label) {
         <span class="close-modal" onclick="closeReschedModal()">&times;</span>
         <h3 style="color: var(--green); margin-bottom: 5px;"><i class="fa fa-calendar-plus"></i> <span id="reschedModalTitle">Request Reschedule</span></h3>
         <p id="modalChildInfo" style="color: var(--muted); font-size: 0.9rem; margin-bottom: 20px;"></p>
+        <small id="approvedScheduleEditHint" style="display:none; color:var(--muted); margin-bottom:16px;">
+            I-e-edit ang parehong appointment. Mananatili ang kasalukuyang iskedyul hanggang maaprubahan ng Admin o Super Admin ang pagbabago.
+        </small>
         
         <form method="POST">
             <input type="hidden" name="schedule_id" id="modalScheduleId">
-            <div class="form-group">
-                <label>Gusto mong ilipat sa anong Petsa?</label>
-                <input type="date" name="new_date" required min="<?= date('Y-m-d') ?>">
+            <div class="form-group" id="exactAllowedDateGroup" style="display:none;">
+                <label for="modalAllowedDateSelect">Pumili ng petsang pinayagan ng health center</label>
+                <select name="new_date" id="modalAllowedDateSelect" disabled>
+                    <option value="">-- Piliin ang pinayagang petsa --</option>
+                </select>
+                <small id="exactAllowedDateHint" style="display:block; white-space:normal;"></small>
             </div>
-            <div class="form-group">
-                <label>Oras (Opsyonal)</label>
+            <div class="form-group" id="freeRescheduleDateGroup">
+                <label for="modalNewDate">Gusto mong ilipat sa anong Petsa?</label>
+                <input type="date" name="new_date" id="modalNewDate"
+                    data-today="<?= date('Y-m-d') ?>" required min="<?= date('Y-m-d') ?>">
+                <small id="legacyAllowedDateHint" style="display:block; white-space:normal;"></small>
+            </div>
+            <div class="form-group" id="exactAllowedTimeGroup" style="display:none;">
+                <label for="modalAllowedTimeSelect">Oras na itinakda ng health center</label>
+                <select name="new_time" id="modalAllowedTimeSelect" disabled>
+                    <option value="">-- Piliin ang pinayagang oras --</option>
+                </select>
+            </div>
+            <div class="form-group" id="freeRescheduleTimeGroup">
+                <label for="modalNewTime">Oras (Opsyonal)</label>
                 <input type="time" name="new_time" id="modalNewTime">
             </div>
             <div class="form-group">
                 <label>Dahilan ng pagpapalit ng iskedyul:</label>
                 <textarea name="reason" rows="3" required></textarea>
             </div>
-            <button type="submit" name="request_reschedule" class="btn-submit">Isumite ang Request</button>
+            <button type="submit" name="request_reschedule" id="submitRescheduleRequestButton" class="btn-submit">Isumite ang Request</button>
+        </form>
+    </div>
+</div>
+
+<div id="cancelRescheduleModal" class="modal">
+    <div class="modal-content">
+        <span class="close-modal" onclick="closeCancelRescheduleModal()">&times;</span>
+        <h3 style="color:var(--green); margin-bottom:8px;"><i class="fa fa-circle-exclamation"></i> Kanselahin ang Request</h3>
+        <p style="color:var(--muted); font-size:.9rem;">Ilagay ang dahilan kung bakit mo gustong kanselahin ang reschedule request.</p>
+        <form method="POST">
+            <input type="hidden" name="reschedule_request_id" id="cancelRescheduleRequestId">
+            <input type="hidden" name="cancel_reschedule" value="1">
+            <div class="form-group">
+                <label for="cancellationReason">Dahilan ng pagkansela</label>
+                <textarea name="cancellation_reason" id="cancellationReason" rows="3" maxlength="1000" required></textarea>
+            </div>
+            <button type="submit" class="btn-submit">Isumite ang Pagkansela</button>
         </form>
     </div>
 </div>
 
 <script>
+    let currentAllowedRescheduleTimes = {};
+
     document.addEventListener('DOMContentLoaded', function() {
         const successAlert = document.querySelector('.alert.success');
-        if (!successAlert) return;
+        if (successAlert) {
+            window.setTimeout(function() {
+                successAlert.classList.add('is-dismissing');
+                window.setTimeout(function() { successAlert.remove(); }, 400);
+            }, 3000);
+        }
 
-        window.setTimeout(function() {
-            successAlert.classList.add('is-dismissing');
-            window.setTimeout(function() { successAlert.remove(); }, 400);
-        }, 3000);
+        document.querySelectorAll('.btn-resched[data-schedule-id]:not(:disabled)').forEach(button => {
+            button.addEventListener('click', function() {
+                openReschedModal(
+                    this.dataset.scheduleId,
+                    this.dataset.scheduleDate,
+                    this.dataset.scheduleTime,
+                    this.dataset.patientName,
+                    this.dataset.approvedReschedule === 'true',
+                    this.dataset.hasExactAllowedDates === 'true',
+                    JSON.parse(this.dataset.allowedDates || '[]'),
+                    this.dataset.legacyMinDate || '',
+                    JSON.parse(this.dataset.allowedTimes || '{}')
+                );
+            });
+        });
+        document.querySelectorAll('.btn-cancel-resched[data-request-id]').forEach(button => {
+            button.addEventListener('click', function() {
+                openCancelRescheduleModal(this.dataset.requestId);
+            });
+        });
+        document.getElementById('modalAllowedDateSelect')
+            .addEventListener('change', updateAllowedRescheduleTimes);
     });
 
     function toggleSidebar() { document.body.classList.toggle('sidebar-closed'); }
@@ -973,19 +1146,158 @@ foreach ($schedule_categories as $category => $label) {
         document.getElementById(tabName + '-tab').classList.add('active');
         event.currentTarget.classList.add('active');
     }
-    function openReschedModal(id, currentDate, currentTime, childName, isAnotherRequest) {
+    function formatRescheduleDate(dateValue) {
+        const [year, month, day] = dateValue.split('-').map(Number);
+        return new Date(year, month - 1, day).toLocaleDateString('en-US', {
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric'
+        });
+    }
+
+    function formatRescheduleTime(timeValue) {
+        const [hours, minutes] = timeValue.split(':').map(Number);
+        return new Date(2000, 0, 1, hours, minutes).toLocaleTimeString('en-US', {
+            hour: 'numeric',
+            minute: '2-digit'
+        });
+    }
+
+    function formatNextRescheduleOptions(allowedDates, allowedTimes) {
+        return allowedDates.map(dateValue => {
+            const times = allowedTimes[dateValue] || [];
+            const dateLabel = formatRescheduleDate(dateValue);
+            return times.length > 0
+                ? dateLabel + ' (' + times.map(formatRescheduleTime).join(', ') + ')'
+                : dateLabel;
+        }).join('; ');
+    }
+
+    function updateAllowedRescheduleTimes() {
+        const selectedDate = document.getElementById('modalAllowedDateSelect').value;
+        const allowedTimes = currentAllowedRescheduleTimes[selectedDate] || [];
+        const exactTimeGroup = document.getElementById('exactAllowedTimeGroup');
+        const exactTimeSelect = document.getElementById('modalAllowedTimeSelect');
+        const freeTimeGroup = document.getElementById('freeRescheduleTimeGroup');
+        const freeTimeInput = document.getElementById('modalNewTime');
+
+        exactTimeSelect.replaceChildren(new Option('-- Piliin ang pinayagang oras --', ''));
+        if (!selectedDate) {
+            exactTimeGroup.style.display = 'none';
+            freeTimeGroup.style.display = 'none';
+            exactTimeSelect.disabled = true;
+            exactTimeSelect.required = false;
+            freeTimeInput.disabled = true;
+            freeTimeInput.required = false;
+            return;
+        }
+
+        if (allowedTimes.length > 0) {
+            allowedTimes.forEach(timeValue => {
+                exactTimeSelect.add(new Option(formatRescheduleTime(timeValue), timeValue));
+            });
+            exactTimeGroup.style.display = 'block';
+            freeTimeGroup.style.display = 'none';
+            exactTimeSelect.disabled = false;
+            exactTimeSelect.required = true;
+            freeTimeInput.disabled = true;
+            freeTimeInput.required = false;
+        } else {
+            exactTimeGroup.style.display = 'none';
+            freeTimeGroup.style.display = 'block';
+            exactTimeSelect.disabled = true;
+            exactTimeSelect.required = false;
+            freeTimeInput.disabled = false;
+            freeTimeInput.required = false;
+        }
+    }
+
+    function openReschedModal(id, currentDate, currentTime, childName, isApprovedReschedule, hasExactAllowedDates, allowedDates, legacyMinDate, allowedTimes) {
         document.getElementById('modalScheduleId').value = id;
         document.getElementById('modalNewTime').value = currentTime;
+        currentAllowedRescheduleTimes = allowedTimes || {};
         document.getElementById('modalChildInfo').innerText = "Pasyente: " + childName + " (Kasalukuyang Petsa: " + currentDate + ")";
-        document.getElementById('reschedModalTitle').innerText = isAnotherRequest
-            ? 'Request Another Reschedule'
+        document.getElementById('reschedModalTitle').innerText = isApprovedReschedule
+            ? 'Edit Approved Schedule'
             : 'Request Reschedule';
+        document.getElementById('approvedScheduleEditHint').style.display = isApprovedReschedule ? 'block' : 'none';
+        document.getElementById('submitRescheduleRequestButton').textContent = isApprovedReschedule
+            ? 'Isumite ang Pagbabago para sa Approval'
+            : 'Isumite ang Request';
+
+        const exactDateGroup = document.getElementById('exactAllowedDateGroup');
+        const exactDateSelect = document.getElementById('modalAllowedDateSelect');
+        const freeDateGroup = document.getElementById('freeRescheduleDateGroup');
+        const freeDateInput = document.getElementById('modalNewDate');
+        const exactTimeGroup = document.getElementById('exactAllowedTimeGroup');
+        const exactTimeSelect = document.getElementById('modalAllowedTimeSelect');
+        const freeTimeGroup = document.getElementById('freeRescheduleTimeGroup');
+        const freeTimeInput = document.getElementById('modalNewTime');
+        const submitButton = document.getElementById('submitRescheduleRequestButton');
+        const minimumDate = freeDateInput.dataset.today;
+
+        exactDateSelect.replaceChildren(new Option('-- Piliin ang pinayagang petsa --', ''));
+        freeDateInput.value = '';
+        if (hasExactAllowedDates) {
+            const futureAllowedDates = allowedDates.filter(dateValue => dateValue >= minimumDate);
+            futureAllowedDates.forEach(dateValue => {
+                exactDateSelect.add(new Option(formatRescheduleDate(dateValue), dateValue));
+            });
+            exactDateGroup.style.display = 'block';
+            freeDateGroup.style.display = 'none';
+            exactDateSelect.disabled = false;
+            exactDateSelect.required = true;
+            freeDateInput.disabled = true;
+            freeDateInput.required = false;
+            document.getElementById('exactAllowedDateHint').textContent = futureAllowedDates.length
+                ? 'Next schedule is: ' + formatNextRescheduleOptions(futureAllowedDates, currentAllowedRescheduleTimes)
+                    + '. Pumili ng petsa para makita ang mga oras.'
+                : 'Wala nang available na pinayagang reschedule date. Makipag-ugnayan sa health center.';
+            submitButton.disabled = futureAllowedDates.length === 0;
+            exactTimeGroup.style.display = 'none';
+            freeTimeGroup.style.display = 'none';
+            exactTimeSelect.disabled = true;
+            exactTimeSelect.required = false;
+            freeTimeInput.disabled = true;
+            freeTimeInput.required = false;
+            updateAllowedRescheduleTimes();
+        } else {
+            exactDateGroup.style.display = 'none';
+            freeDateGroup.style.display = 'block';
+            exactDateSelect.disabled = true;
+            exactDateSelect.required = false;
+            freeDateInput.disabled = false;
+            freeDateInput.required = true;
+            freeDateInput.min = legacyMinDate && legacyMinDate > minimumDate ? legacyMinDate : minimumDate;
+            document.getElementById('legacyAllowedDateHint').textContent = legacyMinDate && legacyMinDate >= minimumDate
+                ? 'Next schedule is: ' + formatRescheduleDate(legacyMinDate) + '.'
+                : 'Walang nakatakdang petsa; maaari kang pumili ng anumang petsa simula ngayon.';
+            submitButton.disabled = false;
+            exactTimeGroup.style.display = 'none';
+            freeTimeGroup.style.display = 'block';
+            exactTimeSelect.disabled = true;
+            exactTimeSelect.required = false;
+            freeTimeInput.disabled = false;
+            freeTimeInput.required = false;
+        }
         document.getElementById('reschedModal').style.display = 'flex';
     }
     function closeReschedModal() { document.getElementById('reschedModal').style.display = 'none'; }
+
+    function openCancelRescheduleModal(requestId) {
+        document.getElementById('cancelRescheduleRequestId').value = requestId;
+        document.getElementById('cancellationReason').value = '';
+        document.getElementById('cancelRescheduleModal').style.display = 'flex';
+        document.getElementById('cancellationReason').focus();
+    }
+
+    function closeCancelRescheduleModal() {
+        document.getElementById('cancelRescheduleModal').style.display = 'none';
+    }
+
     window.onclick = function(event) {
-        let modal = document.getElementById('reschedModal');
-        if (event.target == modal) { modal.style.display = 'none'; }
+        if (event.target === document.getElementById('reschedModal')) closeReschedModal();
+        if (event.target === document.getElementById('cancelRescheduleModal')) closeCancelRescheduleModal();
     }
 </script>
 
