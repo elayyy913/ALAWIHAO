@@ -1479,7 +1479,23 @@ $resched_base_sql = "SELECT r.id AS request_id, r.requester_id, r.requested_date
             AND approved.requested_time = s.schedule_time
       )";
 $result_reschedule_child    = $conn->query($resched_base_sql . " AND LOWER(s.category) = 'child'    ORDER BY r.created_at ASC, r.id ASC");
+if (!$result_reschedule_child) {
+    die("Unable to load pending child reschedule requests: " . $conn->error);
+}
 $result_reschedule_maternal = $conn->query($resched_base_sql . " AND LOWER(s.category) = 'maternal' ORDER BY r.created_at ASC, r.id ASC");
+if (!$result_reschedule_maternal) {
+    die("Unable to load pending maternal reschedule requests: " . $conn->error);
+}
+$result_cancelled_reschedules = $conn->query("SELECT r.id AS request_id, r.requested_date,
+        r.requested_time, r.reason, r.cancellation_reason, r.created_at,
+        s.patient_name, s.category, s.service_type, s.schedule_date, s.schedule_time
+    FROM schedule_reschedule_requests r
+    LEFT JOIN schedules s ON s.id = r.schedule_id
+    WHERE LOWER(TRIM(r.status)) = 'cancelled'
+    ORDER BY r.created_at DESC, r.id DESC");
+if (!$result_cancelled_reschedules) {
+    die("Unable to load cancelled reschedule requests: " . $conn->error);
+}
 // keep combined for backwards-compat (badge count on tab)
 $result_reschedule_count = $conn->query("SELECT COUNT(*) AS c FROM schedule_reschedule_requests r
     JOIN schedules s ON s.id = r.schedule_id
@@ -2161,6 +2177,54 @@ $maternalCheckupSchedules = array_values(array_filter($maternalSchedules, functi
 
             <?php renderReschedTable($result_reschedule_maternal, 'Maternal'); ?>
             <?php renderReschedTable($result_reschedule_child,    'Child'); ?>
+
+            <section class="schedule-section">
+                <h3>Cancelled Reschedule Requests (<?= $result_cancelled_reschedules->num_rows ?>)</h3>
+                <div class="table-scroll">
+                <table class="reschedule-requests-table">
+                    <thead>
+                        <tr>
+                            <th>Patient Name</th>
+                            <th>Category</th>
+                            <th>Appointment / Vaccine / Check-up</th>
+                            <th>Current Schedule</th>
+                            <th>Requested Date &amp; Time</th>
+                            <th>Request Reason</th>
+                            <th>Cancellation Reason</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php if ($result_cancelled_reschedules->num_rows > 0): ?>
+                            <?php while ($row = $result_cancelled_reschedules->fetch_assoc()): ?>
+                                <tr>
+                                    <td><strong><?= htmlspecialchars($row['patient_name'] ?? 'Appointment no longer exists', ENT_QUOTES, 'UTF-8') ?></strong></td>
+                                    <td><?= htmlspecialchars($row['category'] ?? 'N/A', ENT_QUOTES, 'UTF-8') ?></td>
+                                    <td><?= htmlspecialchars($row['service_type'] ?? 'N/A', ENT_QUOTES, 'UTF-8') ?></td>
+                                    <td>
+                                        <?php if (!empty($row['schedule_date'])): ?>
+                                            <?= date('M d, Y', strtotime($row['schedule_date'])) ?><br>
+                                            <small><?= date('h:i A', strtotime($row['schedule_time'])) ?></small>
+                                        <?php else: ?>
+                                            Appointment no longer exists
+                                        <?php endif; ?>
+                                    </td>
+                                    <td>
+                                        <?= date('M d, Y', strtotime($row['requested_date'])) ?><br>
+                                        <small><?= date('h:i A', strtotime($row['requested_time'])) ?></small>
+                                    </td>
+                                    <td><?= nl2br(htmlspecialchars($row['reason'] ?? 'No reason provided', ENT_QUOTES, 'UTF-8')) ?></td>
+                                    <td><?= nl2br(htmlspecialchars($row['cancellation_reason'] ?? 'No cancellation reason provided', ENT_QUOTES, 'UTF-8')) ?></td>
+                                    <td><span class="badge badge-cancelled">Cancelled</span></td>
+                                </tr>
+                            <?php endwhile; ?>
+                        <?php else: ?>
+                            <tr><td colspan="8" style="text-align:center;">No cancelled reschedule requests.</td></tr>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
+                </div>
+            </section>
 
         </div>
 

@@ -58,6 +58,8 @@ $is_community_active = ($current_page === 'community.php');
 ?>
 
 <script src="<?php echo htmlspecialchars($project_base_url . 'modern_confirm.js', ENT_QUOTES, 'UTF-8'); ?>" defer></script>
+<script src="<?php echo htmlspecialchars($project_base_url . 'app_auto_refresh.js', ENT_QUOTES, 'UTF-8'); ?>"
+    data-endpoint="<?php echo htmlspecialchars($project_base_url . 'app_update_version.php', ENT_QUOTES, 'UTF-8'); ?>" defer></script>
 
 <script>
     window.addEventListener('pageshow', function (event) {
